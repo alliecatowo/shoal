@@ -10,6 +10,8 @@ Typed values instead of text plumbing. Dot-chains instead of pipes. Scoped, cont
 resolution instead of ambient `PATH`. One typed core across terminal, scripts, and agent sessions.
 
 [![CI](https://github.com/alliecatowo/shoal/actions/workflows/ci.yml/badge.svg)](https://github.com/alliecatowo/shoal/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/alliecatowo/shoal?sort=semver)](https://github.com/alliecatowo/shoal/releases)
+[![crates.io](https://img.shields.io/crates/v/shoal-sh.svg)](https://crates.io/crates/shoal-sh)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 [![Rust edition 2024](https://img.shields.io/badge/rust-edition%202024-orange)](#)
 [![Platforms: Linux · macOS](https://img.shields.io/badge/platforms-Linux%20%C2%B7%20macOS-success)](#)
