@@ -183,9 +183,9 @@ pub trait Fs: Send + Sync {
     /// True only for the adapter that reaches the OS filesystem directly. The
     /// leash's point-of-access guard replaces such an adapter; any other one
     /// mediates its own accesses and is left in place.
-    fn is_real_filesystem(&self) -> bool {
-        false
-    }
+    /// Required, so that a wrapper around [`StdFs`] cannot skip the guard by
+    /// saying nothing.
+    fn is_real_filesystem(&self) -> bool;
 
     /// Read the entire contents of a file into a byte vector (`std::fs::read`).
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;

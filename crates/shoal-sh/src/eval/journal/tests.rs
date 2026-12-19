@@ -47,6 +47,10 @@ impl LockAfterWriteFs {
 }
 
 impl Fs for LockAfterWriteFs {
+    fn is_real_filesystem(&self) -> bool {
+        false
+    }
+
     fn read(&self, _path: &Path) -> io::Result<Vec<u8>> {
         Self::unsupported()
     }
@@ -129,6 +133,10 @@ impl RecordingDenyAtomicFs {
 }
 
 impl Fs for RecordingDenyAtomicFs {
+    fn is_real_filesystem(&self) -> bool {
+        false
+    }
+
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         self.record("read", path);
         StdFs.read(path)

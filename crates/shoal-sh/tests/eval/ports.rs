@@ -28,6 +28,10 @@ impl FakeFs {
 }
 
 impl Fs for FakeFs {
+    fn is_real_filesystem(&self) -> bool {
+        false
+    }
+
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         self.files
             .lock()

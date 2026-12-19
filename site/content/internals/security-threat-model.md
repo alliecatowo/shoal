@@ -468,8 +468,9 @@ the outer concurrent/script invocation, while session/principal attribution is c
 
 ## Execution-time checks
 
-Under a principal whose filesystem grants are not all `/**`, `ls`, `cat`, `head` and `stat` use a
-guarded `Fs` port. Each access resolves the path physically, matches `fs.read` against that resolved
+Under a principal whose `fs.read` grants do not include `/**`, `ls`, `cat`, `head` and `stat` use a
+guarded `Fs` port in place of the real-filesystem adapter (an injected adapter mediates its own
+accesses). Each access resolves the path physically, matches `fs.read` against that resolved
 path, then opens it one component at a time with `O_NOFOLLOW`. A link created or swapped after
 planning is therefore judged by its target, and one swapped between the check and the open makes the
 open fail. Refusals carry the `leash_denied` error code. Listing a readable directory also permits

@@ -171,6 +171,10 @@ impl DenyWrites {
 }
 
 impl Fs for DenyWrites {
+    fn is_real_filesystem(&self) -> bool {
+        false
+    }
+
     fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
         StdFs.read(path)
     }
@@ -260,6 +264,10 @@ impl HelpDenyFs {
 }
 
 impl Fs for HelpDenyFs {
+    fn is_real_filesystem(&self) -> bool {
+        false
+    }
+
     fn read(&self, _: &Path) -> std::io::Result<Vec<u8>> {
         self.deny()
     }

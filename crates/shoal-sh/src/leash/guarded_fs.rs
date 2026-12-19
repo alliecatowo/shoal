@@ -95,6 +95,10 @@ fn unsupported<T>() -> io::Result<T> {
 }
 
 impl Fs for GuardedFs<'_> {
+    fn is_real_filesystem(&self) -> bool {
+        false
+    }
+
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         io::Read::read_to_end(&mut self.open_read(path)?, &mut bytes)?;

@@ -31,6 +31,10 @@ impl JumpProbeFs {
 }
 
 impl Fs for JumpProbeFs {
+    fn is_real_filesystem(&self) -> bool {
+        false
+    }
+
     fn read(&self, _path: &Path) -> io::Result<Vec<u8>> {
         Self::unsupported()
     }

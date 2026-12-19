@@ -497,6 +497,10 @@ mod fs_port_boundary {
     }
 
     impl Fs for SpyFs {
+        fn is_real_filesystem(&self) -> bool {
+            false
+        }
+
         fn write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
             if self.deny {
                 return Err(Self::deny_err());
