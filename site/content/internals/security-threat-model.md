@@ -252,9 +252,12 @@ accDescr: Individual effect grants roll up into a plan verdict; denied effects s
   PlanDeny --> Stop
 ```
 
-Filesystem paths are lexically normalized before glob matching; `..` pops a component. Leading `~/`
-uses `HOME`. Pattern compilation failure denies. The check does not canonicalize the effect path, so
-symlink resolution and lexical grant semantics must not be conflated.
+Filesystem paths are resolved the way the OS walks them before glob matching: each symlink is
+followed before a later `..` applies, a dangling link resolves to its target, and a symlink loop
+matches no grant. Pattern compilation failure denies. Because a plan is derived before it runs, `ln`
+declares read and write of the link target as well as the new link. The check is still a
+planning-time check: a link created by an opaque child, or swapped concurrently, is not re-evaluated
+by in-process builtins.
 
 Name grants require every requested name to equal a grant or `*`. Spawn grants match exact hash,
 full argv0, or argv0 basename. Network grants match host/port according to `host_grant`, including
@@ -324,12 +327,12 @@ another principal with filters or a colliding visible Session name.
 
 The user policy path is `$XDG_CONFIG_HOME/shoal/leash.toml` or
 `~/.config/shoal/leash.toml`. `load_user_or_permissive` returns an all-access policy for the requested
-principal when the file is missing **or malformed**. This prevents a broken local config from
-bricking a human shell, but it is a fail-open choice.
+principal only when the file is **missing**. A present but unreadable, malformed, oversized, or
+non-regular policy quarantines to deny-all.
 
 Kernel startup with an explicit policy can use the fallible loader. Agent-facing hosts should not
-silently reuse the local-human convenience loader unless fail-open authority is intentional and
-observable.
+silently reuse the local-human convenience loader unless permissive-when-absent authority is
+intentional and observable.
 
 The built-in permissive policy grants root read/write/delete, wildcard env, session/journal/time,
 opaque allow, and in-grant auto-apply. It does not enable spawn pinning.

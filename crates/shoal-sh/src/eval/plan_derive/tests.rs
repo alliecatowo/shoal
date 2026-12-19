@@ -1119,3 +1119,51 @@ fn glob_expansion_derives_an_fs_read_of_its_concrete_root() {
         crate::leash::Verdict::Deny
     );
 }
+
+/// `cat` of a link made earlier in the same program is planned before the link
+/// exists, so `ln` itself must declare the authority over its target.
+#[test]
+fn ln_plans_read_and_write_of_the_link_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    for (src, target) in [
+        ("ln -s /etc/passwd l", PathBuf::from("/etc/passwd")),
+        ("ln -s ../secret sub/l", cwd.join("sub/../secret")),
+        ("ln --symbolic ./peer sub/l", cwd.join("sub/./peer")),
+        ("ln secret sub/l", cwd.join("secret")),
+    ] {
+        let effects = effects_at(cwd, src);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::FsRead { paths } if paths.contains(&target))),
+            "{src}: target read not planned: {effects:?}"
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::FsWrite { paths } if paths.contains(&target))),
+            "{src}: target write not planned: {effects:?}"
+        );
+    }
+}
+
+#[test]
+fn ln_glob_and_unexpected_arity_plan_the_real_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(cwd.join("secret"), "s").unwrap();
+    for (src, target) in [
+        ("ln -s sec* sub/l", cwd.join("secret")),
+        ("ln -s /etc/passwd", PathBuf::from("/etc/passwd")),
+        ("ln -s a /etc/passwd dir", PathBuf::from("/etc/passwd")),
+    ] {
+        let effects = effects_at(cwd, src);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::FsRead { paths } if paths.contains(&target))),
+            "{src}: target read not planned: {effects:?}"
+        );
+    }
+}
