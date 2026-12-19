@@ -22,6 +22,7 @@ pub use policy::{
     Policy, PolicyLoadError, PolicyParseError, PrincipalPolicy, Verdict,
 };
 pub(crate) use policy::{FsAccess, resolve_physical};
+#[cfg(unix)]
 pub(crate) mod guarded_fs;
 pub use seatbelt::{seatbelt_profile, seatbelt_profile_with_net};
 
