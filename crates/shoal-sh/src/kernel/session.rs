@@ -637,6 +637,22 @@ impl Kernel {
         Ok(result)
     }
 
+    /// `session.cwd` (site/content/internals/kernel-protocol.md, `shoal://session/cwd`): the
+    /// session evaluator's current directory, read live so it follows `cd`.
+    pub(crate) fn handle_session_cwd(
+        self: &Arc<Self>,
+        attached: &mut Option<Attachment>,
+    ) -> Result<Json, RpcError> {
+        let attachment = attached.as_ref().ok_or_else(not_attached)?;
+        let cwd = attachment
+            .session
+            .lock_evaluator()?
+            .cwd()
+            .as_os_str()
+            .to_owned();
+        encode(json!({"cwd": WirePath::encode(&cwd)}))
+    }
+
     /// `session.env` (site/content/internals/kernel-protocol.md, `shoal://session/env`): the session's
     /// environment read from its own evaluator (the same source the in-language
     /// `env` builtin reads, so in-session env writes are reflected), the same

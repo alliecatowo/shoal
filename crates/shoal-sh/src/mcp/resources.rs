@@ -115,17 +115,15 @@ impl Facade {
             .and_then(Value::as_str)
             .ok_or("resources/read requires uri")?;
         let parsed = ParsedUri::parse(uri)?;
-        // Session state views. `cwd` is served from the cached attach result (no
-        // round-trip); `env`/`reef` read the session evaluator live via a
-        // dedicated kernel method (fresh, so in-session `cd`/env-writes/reef
-        // locks are reflected). Env is names-only unless granted (site/content/internals/kernel-protocol.md) — the
+        // Session state views, each read live from the session evaluator through
+        // a dedicated kernel method, so in-session `cd`/env-writes/reef locks
+        // are reflected. Env is names-only unless granted (site/content/internals/kernel-protocol.md) — the
         // kernel enforces that; the facade just relays.
         if parsed.root == "session" {
             let field = parsed.segments.first().map(String::as_str).unwrap_or("");
             let value = match field {
                 "cwd" => self
-                    .kernel
-                    .attach
+                    .call_kernel("session.cwd", json!({}))?
                     .get("cwd")
                     .cloned()
                     .unwrap_or(Value::Null),

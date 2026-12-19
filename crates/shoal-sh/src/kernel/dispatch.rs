@@ -19,6 +19,7 @@ enum AttachmentClass {
 }
 
 const ATTACHMENT_REQUIRED_METHODS: &[&str] = &[
+    "session.cwd",
     "session.env",
     "session.reef",
     "session.snapshot",
@@ -114,6 +115,7 @@ impl Kernel {
                 }
                 match method.as_str() {
                     "session.attach" => self.handle_session_attach(params, client, attached, trust),
+                    "session.cwd" => self.handle_session_cwd(attached),
                     "session.env" => self.handle_session_env(attached),
                     "session.reef" => self.handle_session_reef(attached),
                     "session.snapshot" => self.handle_session_snapshot(attached),

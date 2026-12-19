@@ -72,7 +72,7 @@ And, only when needed and authorized:
 shoal://session/env
 ```
 
-The resource `shoal://session/cwd` is cached at MCP attach time. Use `pwd` after any `cd` rather than assuming the resource refreshed.
+The resource `shoal://session/cwd` is read live from the session, so it follows `cd`.
 
 Avoid beginning with giant recursive listings, full environment dumps, or raw history. Ask a question that produces a typed table/record with bounded rows.
 

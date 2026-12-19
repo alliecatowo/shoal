@@ -593,16 +593,6 @@ Raw can be large; prefer slices.
 
 Transcript refs are named-session/live-kernel state. Verify the facade attached to the same socket/session and the kernel did not restart. Another standalone REPL has a separate transcript.
 
-### Session cwd resource is stale
-
-`shoal://session/cwd` is the attachment snapshot. Run:
-
-```json
-{"src":"pwd","position":"value"}
-```
-
-or reconnect.
-
 ## Tasks and events
 
 ### Timeout “did not stop” the command

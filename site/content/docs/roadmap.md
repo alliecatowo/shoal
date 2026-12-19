@@ -219,7 +219,6 @@ One managed event connection and registry now replaces the former connection/thr
 
 ### Live session resources
 
-- Make `session/cwd` a live kernel read rather than attach cache.
 - Add a session-generation/revision field for cwd/env/Reef changes.
 - Decide which views are subscribable and publish real events only when producers exist.
 - Add Reef event bridge before advertising a `reef` channel.
