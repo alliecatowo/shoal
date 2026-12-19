@@ -13,6 +13,7 @@ use crate::leash::{FsAccess, Policy, resolve_physical};
 use crate::value::{Fs, ReadSeek};
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
@@ -118,6 +119,16 @@ impl Fs for GuardedFs<'_> {
                     resolved.display()
                 ),
             ));
+        }
+        // Only the open had to be non-blocking: devices keep their usual reads.
+        // SAFETY: `file` owns an open descriptor; these calls change its flags.
+        let cleared = unsafe {
+            let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+            flags >= 0
+                && libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) >= 0
+        };
+        if !cleared {
+            return Err(io::Error::last_os_error());
         }
         Ok(Box::new(file))
     }

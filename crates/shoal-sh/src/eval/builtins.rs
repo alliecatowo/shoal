@@ -67,6 +67,7 @@ pub(super) fn run(ev: &mut Evaluator, call: &CmdCall) -> VResult<Value> {
         .filter(|(policy, principal)| {
             matches!(call.head.as_str(), "ls" | "cat" | "stat" | "head")
                 && !policy.fs_read_unrestricted(principal)
+                && fs.is_real_filesystem()
         })
         .map(|(policy, principal)| GuardedFs::new(policy, principal));
     dispatch(
