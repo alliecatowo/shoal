@@ -31,9 +31,18 @@ impl Evaluator {
                 },
             }],
             "mkdir" | "touch" => vec![Effect::FsWrite { paths: ps }],
-            "ln" => vec![Effect::FsWrite {
-                paths: ps.into_iter().skip(1).collect(),
-            }],
+            // A link confers the target's access on the link's own path, and
+            // the rest of this plan was derived before the link existed, so
+            // the target needs the authority it could be used for.
+            "ln" => {
+                let mut paths: Vec<PathBuf> = ps.iter().skip(1).cloned().collect();
+                let mut read = Vec::new();
+                if let Some(target) = self.plan_link_target(call, &ps)? {
+                    read.push(target.clone());
+                    paths.push(target);
+                }
+                vec![Effect::FsRead { paths: read }, Effect::FsWrite { paths }]
+            }
             "cp" => {
                 if ps.len() < 2 {
                     return Err(ErrorVal::arg_error("cp requires source and destination"));
@@ -99,6 +108,33 @@ impl Evaluator {
             }
         }
         Ok(bindings)
+    }
+
+    /// The path `ln` will make reachable. A relative symlink target is
+    /// relative to the link's directory, not to the cwd.
+    fn plan_link_target(&self, call: &CmdCall, ps: &[PathBuf]) -> VResult<Option<PathBuf>> {
+        let (Some(cwd_target), Some(link)) = (ps.first(), ps.get(1)) else {
+            return Ok(None);
+        };
+        let symbolic = call.args.iter().any(|arg| match arg {
+            CmdArg::FlagShort { chars, .. } => chars.contains('s'),
+            CmdArg::FlagLong { name, .. } => name == "symbolic",
+            _ => false,
+        });
+        let first = call.args.iter().find(|arg| {
+            !matches!(
+                arg,
+                CmdArg::FlagLong { .. } | CmdArg::FlagShort { .. } | CmdArg::DashDash { .. }
+            )
+        });
+        let Some(first) = first.filter(|_| symbolic) else {
+            return Ok(Some(cwd_target.clone()));
+        };
+        let raw = self.resolve_path(&plan_text(first)?);
+        Ok(Some(match link.parent() {
+            Some(dir) => dir.join(raw),
+            None => raw,
+        }))
     }
 
     fn plan_paths(&self, arg: &CmdArg) -> VResult<Vec<PathBuf>> {

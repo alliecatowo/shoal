@@ -864,7 +864,9 @@ fn path_grant(grant: &str, path: &Path) -> bool {
     } else {
         grant.to_owned()
     };
-    let target = resolve_existing_prefix(&normalize(path));
+    let Some(target) = resolve_physical(path) else {
+        return false;
+    };
     let pattern = canonical_grant_pattern(&expanded);
     // `*`/`?` must not cross `/` (`work/*.txt` is not `work/sub/deep.txt`);
     // `**` as a whole component still recurses.
@@ -896,6 +898,54 @@ fn resolve_existing_prefix(path: &Path) -> PathBuf {
             _ => return path.to_path_buf(),
         }
     }
+}
+
+/// Symlink hops tolerated while resolving one path, mirroring the kernel's
+/// `ELOOP` limit.
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Resolve `path` the way the OS will walk it: each symlink is followed
+/// *before* a later `..` applies, and a dangling link resolves to its target
+/// (writing through it creates that target). Popping `..` lexically first
+/// would judge `work/link/../x` as `work/x` while the open lands beside
+/// wherever `link` points. `None` on a symlink loop, so callers deny.
+fn resolve_physical(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    let mut pending: Vec<PathBuf> = reversed_components(path);
+    let mut hops = 0;
+    while let Some(comp) = pending.pop() {
+        match comp.components().next() {
+            None | Some(Component::CurDir) => {}
+            Some(Component::ParentDir) => {
+                out.pop();
+            }
+            Some(Component::RootDir | Component::Prefix(_)) => out.push(&comp),
+            Some(Component::Normal(_)) => {
+                let candidate = out.join(&comp);
+                match fs::read_link(&candidate) {
+                    Ok(target) => {
+                        hops += 1;
+                        if hops > MAX_SYMLINK_HOPS {
+                            return None;
+                        }
+                        if target.is_absolute() {
+                            out = PathBuf::new();
+                        }
+                        pending.extend(reversed_components(&target));
+                    }
+                    Err(_) => out = candidate,
+                }
+            }
+        }
+    }
+    Some(resolve_existing_prefix(&out))
+}
+
+fn reversed_components(path: &Path) -> Vec<PathBuf> {
+    path.components()
+        .rev()
+        .map(|c| PathBuf::from(c.as_os_str()))
+        .collect()
 }
 
 /// Rewrite a grant so its concrete leading directory is canonical (symlinks
@@ -956,27 +1006,13 @@ fn spawn_pin_matches(grant: &str, bin_hash: &str, argv0: &str) -> bool {
     }
     // argv0 is a path: compare resolved absolute paths, never the basename.
     if grant.contains('/') {
-        let g = resolve_existing_prefix(&normalize(Path::new(grant)));
-        return g == resolve_existing_prefix(&normalize(argv));
+        let g = resolve_physical(Path::new(grant));
+        return g.is_some() && g == resolve_physical(argv);
     }
     argv.file_name().is_some_and(|n| n == grant)
         && argv
             .parent()
             .is_some_and(|d| SYSTEM_BIN_DIRS.iter().any(|s| d == Path::new(s)))
-}
-
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            x => out.push(x.as_os_str()),
-        }
-    }
-    out
 }
 
 fn host_grant(grant: &str, host: &str, port: u16) -> bool {
@@ -1089,6 +1125,38 @@ mod semantics_tests {
         let g = format!("{}/work/**", root.display());
         assert!(allows(&g, &root.join("work/new.txt")));
         assert!(!allows(&g, &root.join("work/link/key")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dot_dot_after_a_symlink_is_resolved_physically() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("work/sub")).unwrap();
+        std::fs::create_dir_all(root.join("outside/dir")).unwrap();
+        std::os::unix::fs::symlink(root.join("outside/dir"), root.join("work/link")).unwrap();
+        let g = format!("{}/work/**", root.display());
+        // The OS opens `outside/secret`, not `work/secret`.
+        assert!(!allows(&g, &root.join("work/link/../secret")));
+        assert!(!allows(&g, &root.join("work/sub/../link/../new")));
+        assert!(allows(&g, &root.join("work/sub/../ok.txt")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_and_looping_symlinks_do_not_satisfy_a_grant() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::os::unix::fs::symlink(root.join("not-yet"), root.join("work/abs")).unwrap();
+        std::os::unix::fs::symlink("../also-not-yet", root.join("work/rel")).unwrap();
+        std::os::unix::fs::symlink("loop", root.join("work/loop")).unwrap();
+        std::os::unix::fs::symlink("new.txt", root.join("work/inside")).unwrap();
+        let g = format!("{}/work/**", root.display());
+        assert!(!allows(&g, &root.join("work/abs")));
+        assert!(!allows(&g, &root.join("work/rel")));
+        assert!(!allows(&g, &root.join("work/loop")));
+        assert!(allows(&g, &root.join("work/inside")));
     }
 
     #[test]
