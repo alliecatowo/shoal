@@ -475,7 +475,8 @@ visible name has a different evaluator, task namespace, and quota account.
 most 8 KiB and each task retains its last 64 KiB; a returned `offset` greater than the requested one
 marks dropped bytes. Offsets are octets, `text` is UTF-8 (invalid bytes are replaced), and `eof`
 means the task has finished and nothing remains. The task's event channel announces `output` once,
-then again while output keeps arriving, at intervals that double from one second to thirty. Builtin output, PTY-mode commands, and commands run by child evaluators (`spawn`
+then again while output keeps arriving, at intervals that double from one second to thirty. `text` is the raw child output, escape sequences
+included. Builtin output, PTY-mode commands, and commands run by child evaluators (`spawn`
 blocks) are not live, so empty text does not mean an idle task; the finished result remains
 authoritative.
 

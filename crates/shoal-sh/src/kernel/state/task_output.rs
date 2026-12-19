@@ -17,8 +17,42 @@ struct Ring {
     start: u64,
     /// When subscribers were last told, and how long to wait before the next.
     notified: Option<(Instant, Duration)>,
+    /// Bytes arrived since the last announcement.
+    unannounced: bool,
+    /// A trailing announcement is already waiting out the gap.
+    scheduled: bool,
     /// The task has finished; late chunks are ignored so `eof` stays true.
     closed: bool,
+}
+
+impl Ring {
+    fn announce(&mut self, now: Instant) -> Announce {
+        let gap = match self.notified {
+            None => FIRST_NOTIFY_GAP,
+            Some((at, gap)) => {
+                let waited = now.saturating_duration_since(at);
+                if waited < gap {
+                    if std::mem::replace(&mut self.scheduled, true) {
+                        return Announce::Nothing;
+                    }
+                    return Announce::After(gap - waited);
+                }
+                (gap * 2).min(MAX_NOTIFY_GAP)
+            }
+        };
+        self.notified = Some((now, gap));
+        self.unannounced = false;
+        Announce::Now
+    }
+}
+
+/// What the holder of a [`TaskOutput`] should do about subscribers.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Announce {
+    Nothing,
+    Now,
+    /// Call [`TaskOutput::flush`] after this long.
+    After(Duration),
 }
 
 #[derive(Default)]
@@ -38,30 +72,38 @@ pub(crate) struct OutputPage {
 }
 
 impl TaskOutput {
-    /// Append a chunk. Returns `true` when subscribers should be notified: the
-    /// first time, then at growing intervals while output keeps arriving.
-    pub(crate) fn push(&self, chunk: &[u8]) -> bool {
+    /// Append a chunk and say what to do about announcing it: the first time
+    /// at once, then at growing intervals while output keeps arriving.
+    pub(crate) fn push(&self, chunk: &[u8]) -> Announce {
         self.push_at(chunk, Instant::now())
     }
 
-    fn push_at(&self, chunk: &[u8], now: Instant) -> bool {
+    fn push_at(&self, chunk: &[u8], now: Instant) -> Announce {
         let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if ring.closed {
-            return false;
+            return Announce::Nothing;
         }
         ring.bytes.extend(chunk);
         let excess = ring.bytes.len().saturating_sub(TASK_OUTPUT_RETAINED);
         ring.bytes.drain(..excess);
         ring.start += excess as u64;
-        let gap = match ring.notified {
-            None => FIRST_NOTIFY_GAP,
-            Some((at, gap)) if now.saturating_duration_since(at) >= gap => {
-                (gap * 2).min(MAX_NOTIFY_GAP)
-            }
-            Some(_) => return false,
-        };
-        ring.notified = Some((now, gap));
-        true
+        ring.unannounced = true;
+        ring.announce(now)
+    }
+
+    /// The trailing announcement an [`Announce::After`] asked for, so a last
+    /// burst before a child goes quiet is still reported.
+    pub(crate) fn flush(&self) -> Announce {
+        self.flush_at(Instant::now())
+    }
+
+    fn flush_at(&self, now: Instant) -> Announce {
+        let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        ring.scheduled = false;
+        if ring.closed || !ring.unannounced {
+            return Announce::Nothing;
+        }
+        ring.announce(now)
     }
 
     pub(crate) fn close(&self) {
@@ -148,10 +190,22 @@ mod tests {
         let sent = (0..600)
             .filter(|&second| {
                 out.page(0, false);
-                out.push_at(b"x", t + Duration::from_secs(second))
+                out.push_at(b"x", t + Duration::from_secs(second)) == Announce::Now
             })
             .count();
         // Ten minutes of continuous output and polling.
         assert!((20..=25).contains(&sent), "{sent} announcements");
+    }
+
+    #[test]
+    fn a_burst_inside_the_gap_gets_one_trailing_announcement() {
+        let out = TaskOutput::default();
+        let t = Instant::now();
+        assert_eq!(out.push_at(b"a", t), Announce::Now);
+        let half = FIRST_NOTIFY_GAP / 2;
+        assert_eq!(out.push_at(b"b", t + half), Announce::After(half));
+        assert_eq!(out.push_at(b"c", t + half), Announce::Nothing);
+        assert_eq!(out.flush_at(t + FIRST_NOTIFY_GAP), Announce::Now);
+        assert_eq!(out.flush_at(t + FIRST_NOTIFY_GAP), Announce::Nothing);
     }
 }
