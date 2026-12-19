@@ -47,12 +47,24 @@ impl Evaluator {
         } else {
             vec![base.with_extension("shl"), base.clone()]
         };
+        let fs = self.read_fs();
+        let mut refused = None;
         for c in &candidates {
-            if self.host.fs.is_file(c) {
-                return self.host.fs.canonicalize(c).map_err(|e| {
-                    ErrorVal::new("io_error", format!("cannot resolve module `{path}`: {e}"))
-                });
+            match fs.metadata(c) {
+                Ok(metadata) if metadata.is_file() => {
+                    return fs.canonicalize(c).map_err(|e| {
+                        ErrorVal::new("io_error", format!("cannot resolve module `{path}`: {e}"))
+                    });
+                }
+                #[cfg(unix)]
+                Err(error) if crate::leash::guarded_fs::is_denial(&error) => {
+                    refused.get_or_insert_with(|| crate::value::methods::sink_error(c, error));
+                }
+                _ => {}
             }
+        }
+        if let Some(refused) = refused {
+            return Err(refused);
         }
         Err(ErrorVal::new(
             "not_found",

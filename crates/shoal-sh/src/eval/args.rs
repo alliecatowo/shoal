@@ -135,10 +135,26 @@ impl Evaluator {
     /// and the glob-value collection methods; it emits no nullglob lint — the
     /// command-argument path adds that itself.
     pub(crate) fn expand_glob(&self, g: &crate::value::GlobVal) -> VResult<Vec<Value>> {
-        let mut paths: Vec<_> = expand_glob_paths(&g.cwd, &g.pattern, g.hidden)?
-            .into_iter()
-            .map(Value::Path)
-            .collect();
+        let matches = expand_glob_paths(&g.cwd, &g.pattern, g.hidden)?;
+        // Expansion lists directories before any builtin runs: every match
+        // must be granted itself, or be listed from a readable directory.
+        #[cfg(unix)]
+        if let Some(guard) = self.read_guard() {
+            use crate::leash::FsAccess::Read;
+            let refused = matches.iter().any(|path| {
+                guard.entry(&[Read], path).is_err()
+                    && path
+                        .parent()
+                        .is_none_or(|parent| guard.check(Read, parent).is_err())
+            });
+            if refused {
+                return Err(ErrorVal::new(
+                    "leash_denied",
+                    format!("leash: glob {} reaches outside fs.read", g.pattern),
+                ));
+            }
+        }
+        let mut paths: Vec<_> = matches.into_iter().map(Value::Path).collect();
         paths.sort_by_key(crate::value::render::render_inline);
         Ok(paths)
     }

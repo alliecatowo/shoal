@@ -147,6 +147,7 @@ impl Evaluator {
     /// coalesced: true}` summary event (site/content/internals/streams-channels.md) via [`send_coalescing`].
     pub(crate) fn source_watch(&self, target: &Value, recursive: bool) -> VResult<Value> {
         let (root, matcher) = self.watch_root_and_matcher(target)?;
+        self.check_source(&root)?;
         if !self.host.fs.exists(&root) {
             return Err(ErrorVal::new(
                 "not_found",
@@ -160,6 +161,9 @@ impl Evaluator {
             .watch
             .subscribe(&root, recursive)
             .map_err(|error| ErrorVal::new("io_error", format!("watch: {error}")))?;
+        // A recursive watch can report paths reached through a link.
+        #[cfg(unix)]
+        let guard = self.read_guard().cloned();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         std::thread::Builder::new()
@@ -212,6 +216,12 @@ impl Evaluator {
                         {
                             continue;
                         }
+                        #[cfg(unix)]
+                        if let Some(guard) = &guard
+                            && guard.entry(&[crate::leash::FsAccess::Read], path).is_err()
+                        {
+                            continue;
+                        }
                         if !send_coalescing(&tx, &mut coalesce_owed, &root, watch_event(path, kind))
                         {
                             consumer_gone = true;
@@ -244,6 +254,7 @@ impl Evaluator {
     /// line-count marker element (site/content/internals/streams-channels.md) via [`send_line_bounded`].
     pub(crate) fn source_tail(&self, file: &Value, from_start: bool) -> VResult<Value> {
         let path = self.stream_path_arg(file)?;
+        self.check_source(&path)?;
         if !self.host.fs.exists(&path) {
             return Err(ErrorVal::new(
                 "not_found",
@@ -254,7 +265,7 @@ impl Evaluator {
         // The tail producer reads through the `Fs` port (not `std::fs` directly)
         // so the streaming source is interposable/fakeable like every other
         // filesystem effect; the `Arc` clone rides into the producer thread.
-        let fs = self.host.fs.clone();
+        let fs = self.read_fs();
         let lease = acquire_stream_pump()?;
         let subscription = self
             .host
@@ -279,6 +290,17 @@ impl Evaluator {
             stop,
             Box::new(|| {}),
         )))
+    }
+
+    /// Refuse a source outside `fs.read` before it is subscribed to.
+    fn check_source(&self, path: &std::path::Path) -> VResult<()> {
+        #[cfg(unix)]
+        if let Some(guard) = self.read_guard() {
+            guard
+                .check(crate::leash::FsAccess::Read, path)
+                .map_err(|error| crate::value::methods::sink_error(path, error))?;
+        }
+        Ok(())
     }
 
     /// Split a `watch` target into the directory to watch and an optional glob

@@ -489,3 +489,125 @@ fn rm_works_with_only_a_delete_grant() {
     }
     assert!(t.root.join("outside/secret").exists());
 }
+
+/// `work/` with a link to the outside file and one to the outside directory.
+fn linked_tree() -> Tree {
+    let t = tree();
+    symlink(t.root.join("outside/secret"), t.root.join("work/file")).unwrap();
+    symlink(t.root.join("outside"), t.root.join("work/dir")).unwrap();
+    symlink(t.root.join("outside/new"), t.root.join("work/dangling")).unwrap();
+    t
+}
+
+#[test]
+fn redirects_and_save_refuse_links_that_leave_the_grant() {
+    let t = linked_tree();
+    for src in [
+        "echo x > file",
+        "echo x >> file",
+        "echo x > dangling",
+        "echo x > dir/new",
+        "\"x\".save(path(\"file\"))",
+        "\"x\".append(path(\"file\"))",
+        "\"x\".save(path(\"dangling\"))",
+        "save(path(\"dir/secret\"), \"x\")",
+    ] {
+        assert_denied(&t, src);
+    }
+    assert_eq!(
+        fs::read_to_string(t.root.join("outside/secret")).unwrap(),
+        "secret\n"
+    );
+    assert!(!t.root.join("outside/new").exists());
+}
+
+/// Refused before the command runs, not after it has had its effects.
+#[test]
+fn process_redirects_are_refused_before_the_spawn() {
+    let t = linked_tree();
+    assert_denied(&t, "^touch ran > file");
+    assert_denied(&t, "^wc < file");
+    assert!(!t.root.join("work/ran").exists());
+}
+
+#[test]
+fn path_reads_sources_and_modules_refuse_links_that_leave_the_grant() {
+    let t = linked_tree();
+    fs::write(t.root.join("outside/m.shl"), "export let answer = 1\n").unwrap();
+    symlink(t.root.join("outside/m.shl"), t.root.join("work/m.shl")).unwrap();
+    for src in [
+        "path(\"file\").read",
+        "path(\"file\").read_bytes",
+        "path(\"dir/secret\").lines",
+        "path(\"dir/secret\").size",
+        "path(\"dir/secret\").modified",
+        "path(\"dir/secret\").exists",
+        "path(\"file\").is_file",
+        "source m.shl",
+        "use ./m",
+        "tail(\"file\", from_start: true)",
+        "watch(\"dir\")",
+    ] {
+        assert_denied(&t, src);
+    }
+}
+
+#[test]
+fn globs_do_not_list_outside_the_grant() {
+    let t = linked_tree();
+    for src in [
+        "echo dir/*",
+        "cat dir/sec*",
+        "glob(\"dir/*\").len()",
+        "glob(\"../outside/*\").len()",
+    ] {
+        assert_denied(&t, src);
+    }
+    run(&t, "glob(\"*\").len()").unwrap();
+    run(&t, "cat o*").unwrap();
+}
+
+#[test]
+fn granted_redirects_reads_and_modules_still_work() {
+    let t = tree();
+    fs::write(t.root.join("work/m.shl"), "export let answer = 1\n").unwrap();
+    for src in [
+        "echo one > new",
+        "echo two >> new",
+        "\"three\".save(path(\"other\"))",
+        "\"four\".append(path(\"other\"))",
+        "path(\"new\").read",
+        "path(\"ok\").exists",
+        "path(\"absent\").exists",
+        "source m.shl",
+        "use ./m",
+        "tail(\"ok\")",
+        "watch(\"sub\")",
+    ] {
+        run(&t, src).unwrap_or_else(|error| panic!("{src}: {error:?}"));
+    }
+    assert_eq!(
+        fs::read_to_string(t.root.join("work/new")).unwrap(),
+        "one\ntwo\n"
+    );
+}
+
+/// `undo` needs the prior bytes even from a principal that cannot read them.
+#[test]
+fn a_write_only_overwrite_can_still_be_snapshotted() {
+    let t = tree();
+    let work = t.root.join("work");
+    let policy = Policy::from_toml(&format!(
+        "[principal.agent.fs]\nread=[]\nwrite=['{0}/**']\ndelete=[]\n",
+        work.display()
+    ))
+    .unwrap();
+    symlink(t.root.join("outside/secret"), work.join("file")).unwrap();
+    let guard = GuardedFs::new(&policy, "agent", Purpose::Mutate);
+    assert_eq!(
+        guard.read_bounded_stable(&work.join("ok"), 64).unwrap(),
+        b"inside\n"
+    );
+    assert!(guard.read_bounded_stable(&work.join("file"), 64).is_err());
+    assert!(guard.open_read(&work.join("ok")).is_err());
+}

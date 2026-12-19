@@ -18,20 +18,18 @@ impl Evaluator {
                     // Undo (site/content/internals/language-conformance-contract.md): snapshot the target's prior bytes first, so
                     // `echo x > f` is reversible exactly like `cp`/`save`.
                     let undo_pre = self.redirect_undo_pre(&p);
-                    self.host
-                        .fs
+                    self.write_fs()
                         .write(&p, &value_bytes(&value))
-                        .map_err(|e| ErrorVal::new("custom", e.to_string()))?;
+                        .map_err(|e| crate::value::methods::sink_error(&p, e))?;
                     self.overwrite_undo_post(undo_pre);
                     captured = true;
                 }
                 RedirectKind::Append => {
                     let p = output.path.clone();
                     let undo_pre = self.redirect_undo_pre(&p);
-                    self.host
-                        .fs
+                    self.write_fs()
                         .append(&p, &value_bytes(&value))
-                        .map_err(|e| ErrorVal::new("custom", e.to_string()))?;
+                        .map_err(|e| crate::value::methods::sink_error(&p, e))?;
                     self.overwrite_undo_post(undo_pre);
                     captured = true;
                 }

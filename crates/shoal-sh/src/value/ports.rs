@@ -96,7 +96,7 @@ pub struct FsFileSnapshot {
 }
 
 impl FsFileSnapshot {
-    fn from_metadata(metadata: &fs::Metadata) -> Self {
+    pub(crate) fn from_metadata(metadata: &fs::Metadata) -> Self {
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt as _;
@@ -150,7 +150,7 @@ fn snapshot_changed_error() -> io::Error {
     )
 }
 
-fn collect_bounded_stable(
+pub(crate) fn collect_bounded_stable(
     mut reader: impl io::Read,
     before: &FsFileSnapshot,
     limit: usize,

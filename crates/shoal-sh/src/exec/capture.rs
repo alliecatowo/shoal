@@ -188,6 +188,9 @@ pub fn spawn_capture(mut spec: ExecSpec, cancel: &CancelToken) -> io::Result<Str
         StdinSpec::File(p) => {
             cmd.stdin(Stdio::from(std::fs::File::open(&p)?));
         }
+        StdinSpec::Opened(file) => {
+            cmd.stdin(Stdio::from(file.try_clone()?));
+        }
         StdinSpec::Stream(stream) => {
             cmd.stdin(Stdio::piped());
             stdin_stream = Some(stream.take()?);

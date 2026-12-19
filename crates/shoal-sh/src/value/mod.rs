@@ -40,6 +40,7 @@ mod stream;
 mod task;
 mod value_types;
 
+pub(crate) use ports::collect_bounded_stable;
 pub use ports::{
     BytesLoad, Clock, ConfigPort, ConfigSnapshot, Fs, FsEntryIdentity, FsFileSnapshot, Opener,
     ReadSeek, SecretPort, StdClock, StdFs, StdOpener,

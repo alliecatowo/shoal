@@ -23,6 +23,7 @@ pub(crate) mod materialize;
 mod num;
 mod outcome;
 mod path;
+pub(crate) use path::sink_error;
 mod record;
 mod stream;
 mod strops;

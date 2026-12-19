@@ -181,14 +181,14 @@ impl Evaluator {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if !self.host.fs.metadata(path).is_ok_and(|metadata| {
+            if !self.read_fs().metadata(path).is_ok_and(|metadata| {
                 metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
             }) {
                 return false;
             }
         }
         let mut magic = [0u8; 4];
-        let Ok(mut file) = self.host.fs.open_read(path) else {
+        let Ok(mut file) = self.read_fs().open_read(path) else {
             return false;
         };
         if file.read_exact(&mut magic).is_err() {
