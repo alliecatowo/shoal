@@ -254,9 +254,9 @@ notify = "8.2.0"
 nu-ansi-term = "0.50.3"
 portable-pty = "0.9"
 rand = "0.10"
-reedline = { version = "0.52.0", features = ["external_printer"] }
+reedline = { version = "0.53.0", features = ["external_printer"] }
 regex = "1.13.0"
-rusqlite = { version = "0.40.1", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 serde_norway = "0.9.42"
@@ -273,7 +273,7 @@ unicode-segmentation = "1.12"
 unicode-width = "0.2.2"
 ureq = "3.3.0"
 vt100 = "0.16.2"
-wasmtime = { version = "49", default-features=false, features = ["component-model", "cranelift", "runtime", "wat"] }
+wasmtime = { version = "51.0.2", default-features=false, features = ["component-model", "cranelift", "runtime", "wat"] }
 zeroize = "1"
 zstd = "0.14"
 
@@ -284,7 +284,7 @@ landlock = "0.4.5"
 criterion = "0.8"
 pretty_assertions = "1.4.1"
 proptest = "1.7"
-wasmprinter = "0.258"
+wasmprinter = "0.263"
 wat = "1"
-wit-component = { version = "0.258", features = ["dummy-module"] }
-wit-parser = "0.258"
+wit-component = { version = "0.263", features = ["dummy-module"] }
+wit-parser = "0.263"

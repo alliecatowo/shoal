@@ -5,7 +5,7 @@ plugins) and enforces a capability model (Leash) with OS sandboxing. Security re
 
 ## Supported versions
 
-Only the latest `0.1.x` release receives security fixes. Please reproduce on the latest release or
+Only the latest `0.2.x` release receives security fixes. Please reproduce on the latest release or
 on `main` before reporting.
 
 ## Reporting a vulnerability

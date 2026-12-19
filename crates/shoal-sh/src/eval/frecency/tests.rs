@@ -383,7 +383,22 @@ fn concurrent_recorders_preserve_every_update() {
         let barrier = barrier.clone();
         workers.push(std::thread::spawn(move || {
             barrier.wait();
-            FrecencyStore::record_host(&path, Path::new(&format!("/worker-{index}")), index)
+            // The production lock wait is deliberately short (LOCK_WAIT) and a
+            // recorder that loses the race degrades with WouldBlock; that path
+            // is covered by `contended_store_degrades_within_the_bounded_wait`.
+            // Eight serialized load+fsync+rename cycles can exceed one
+            // LOCK_WAIT on a loaded CI runner, so retry contention here: this
+            // test is about no update being lost, not about scheduler speed.
+            let dir = format!("/worker-{index}");
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                match FrecencyStore::record_host(&path, Path::new(&dir), index) {
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < give_up => {}
+                    result => break result,
+                }
+            }
         }));
     }
     for worker in workers {

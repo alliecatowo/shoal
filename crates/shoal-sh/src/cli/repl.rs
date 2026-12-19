@@ -241,7 +241,7 @@ fn run_repl_loop(
                     return Ok(code);
                 }
             }
-            Ok(Signal::CtrlC) => {
+            Ok(Signal::CtrlC(_)) => {
                 protocol.reset_interrupt();
                 println!("{}", maybe_strip("\x1b[90m^C\x1b[0m".to_string()));
             }
