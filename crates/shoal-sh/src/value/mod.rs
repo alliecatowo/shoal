@@ -32,7 +32,7 @@ pub mod render;
 
 mod env;
 #[cfg(unix)]
-mod fs_mutation;
+pub(crate) mod fs_mutation;
 mod json;
 mod outcome;
 mod retained;

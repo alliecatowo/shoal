@@ -270,6 +270,15 @@ impl Policy {
         }
     }
 
+    /// True when the principal's filesystem grants confine nothing, so builtins
+    /// need no point-of-access checks.
+    pub(crate) fn fs_unrestricted(&self, principal: &str) -> bool {
+        !self.fail_closed
+            && self
+                .principal(principal)
+                .is_some_and(PrincipalPolicy::is_fs_unrestricted)
+    }
+
     /// True when the principal may read the whole filesystem, so a read needs
     /// no point-of-access check whatever its write and delete grants are.
     pub(crate) fn fs_read_unrestricted(&self, principal: &str) -> bool {
@@ -292,6 +301,8 @@ impl Policy {
         };
         let grants = match access {
             FsAccess::Read => &p.fs_read,
+            FsAccess::Write => &p.fs_write,
+            FsAccess::Delete => &p.fs_delete,
         };
         grants.iter().any(|g| pattern_matches(g, path))
     }
@@ -883,6 +894,8 @@ fn paths_verdict(paths: &[PathBuf], grants: &[String]) -> Verdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FsAccess {
     Read,
+    Write,
+    Delete,
 }
 
 fn path_grant(grant: &str, path: &Path) -> bool {

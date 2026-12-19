@@ -142,9 +142,119 @@ fn read_guard_follows_read_grants_and_needs_absolute_paths() {
     assert!(policy.fs_read_unrestricted("agent"));
     assert!(!policy.fs_read_unrestricted("stranger"));
     assert!(
-        GuardedFs::new(&policy, "agent")
+        GuardedFs::new(&policy, "agent", Purpose::Read)
             .symlink_metadata(Path::new("ok"))
             .is_err()
     );
     drop(t);
+}
+
+#[test]
+fn mutating_builtins_refuse_links_that_leave_the_grant() {
+    let t = tree();
+    symlink(t.root.join("outside/secret"), t.root.join("work/file")).unwrap();
+    symlink(t.root.join("outside"), t.root.join("work/dir")).unwrap();
+    symlink(t.root.join("outside/new"), t.root.join("work/dangling")).unwrap();
+    for src in [
+        "touch file",
+        "touch dangling",
+        "touch dir/new",
+        "mkdir dir/new",
+        "mkdir -p dir/a/b",
+        "cp ok file",
+        "cp ok dangling",
+        "cp ok dir/new",
+        "cp dir/secret copied",
+        "mv dir/secret moved",
+        "mv ok dir/new",
+        "ln dir/secret hard",
+        "ln -s dir/secret soft",
+        "ln -s ok dir/soft",
+        "rm dir/secret",
+        "rm --permanent dir/secret",
+        "rm ok dir/secret",
+    ] {
+        assert_denied(&t, src);
+    }
+    assert_eq!(
+        fs::read_to_string(t.root.join("outside/secret")).unwrap(),
+        "secret\n"
+    );
+    let outside: Vec<_> = fs::read_dir(t.root.join("outside"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(outside, ["secret"]);
+    for name in ["copied", "moved", "hard", "soft"] {
+        assert!(
+            fs::symlink_metadata(t.root.join("work").join(name)).is_err(),
+            "{name}"
+        );
+    }
+    assert!(t.root.join("work/ok").exists());
+}
+
+#[test]
+fn granted_mutations_still_work() {
+    let t = tree();
+    for src in [
+        "touch new",
+        "mkdir made",
+        "mkdir -p deep/er/est",
+        "cp ok copied",
+        "cp ok made",
+        "cp -r made tree",
+        "mv copied moved",
+        "ln moved hard",
+        "ln -s moved soft",
+        "rm soft",
+        "rm --permanent hard",
+        "rm -r --permanent tree",
+        "rm moved",
+    ] {
+        run(&t, src).unwrap_or_else(|error| panic!("{src}: {error:?}"));
+    }
+    assert!(t.root.join("work/deep/er/est").is_dir());
+    assert!(t.root.join("work/made/ok").is_file());
+    assert!(!t.root.join("work/moved").exists());
+}
+
+#[test]
+fn removing_a_link_removes_only_the_link() {
+    let t = tree();
+    symlink(t.root.join("outside/secret"), t.root.join("work/file")).unwrap();
+    run(&t, "rm --permanent file").unwrap();
+    assert!(t.root.join("outside/secret").exists());
+}
+
+#[test]
+fn write_only_grants_cannot_read_through_mutators() {
+    let t = tree();
+    let work = t.root.join("work");
+    let policy = Policy::from_toml(&format!(
+        "[principal.agent.fs]\nwrite=['{0}', '{0}/**']\n",
+        work.display()
+    ))
+    .unwrap();
+    for src in ["cp ok copy", "mv ok copy", "ln ok copy", "rm ok", "cat ok"] {
+        let mut evaluator = Evaluator::new(work.clone());
+        evaluator.set_leash_policy(policy.clone(), "agent");
+        let error = evaluator
+            .eval_program(&crate::syntax::parse(src).unwrap())
+            .unwrap_err();
+        assert_eq!(error.code, "leash_denied", "{src}: {error:?}");
+    }
+    assert!(work.join("ok").exists());
+    assert!(!work.join("copy").exists());
+}
+
+#[test]
+fn writing_to_a_readerless_fifo_is_refused_instead_of_blocking() {
+    let t = tree();
+    let fifo =
+        std::ffi::CString::new(t.root.join("work/fifo").as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `fifo` is a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    assert!(run(&t, "cp ok fifo").is_err());
+    assert!(run(&t, "touch fifo").is_err());
 }

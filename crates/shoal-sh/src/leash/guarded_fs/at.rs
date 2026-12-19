@@ -6,7 +6,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _, OwnedFd};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Component, Path};
 
@@ -20,6 +20,14 @@ const SEARCH: libc::c_int = libc::O_RDONLY;
 fn cstring(value: &OsStr) -> io::Result<CString> {
     CString::new(value.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))
+}
+
+fn check(status: libc::c_int) -> io::Result<()> {
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn openat(dir: libc::c_int, name: &OsStr, flags: libc::c_int) -> io::Result<OwnedFd> {
@@ -66,6 +74,54 @@ impl Entry {
         Ok(Self {
             dir,
             name: name.to_owned(),
+        })
+    }
+
+    /// The pinned parent and entry name, for `*at` calls.
+    pub(super) fn raw(&self) -> (RawFd, &OsStr) {
+        (self.dir.as_raw_fd(), &self.name)
+    }
+
+    pub(super) fn mkdir(&self) -> io::Result<()> {
+        let name = cstring(&self.name)?;
+        // SAFETY: `name` is NUL-terminated.
+        check(unsafe { libc::mkdirat(self.dir.as_raw_fd(), name.as_ptr(), 0o777) })
+    }
+
+    /// Hard-link `self` (never following it) as `link`.
+    pub(super) fn hard_link(&self, link: &Self) -> io::Result<()> {
+        let from = cstring(&self.name)?;
+        let to = cstring(&link.name)?;
+        // SAFETY: both names are NUL-terminated and both fds are live.
+        check(unsafe {
+            libc::linkat(
+                self.dir.as_raw_fd(),
+                from.as_ptr(),
+                link.dir.as_raw_fd(),
+                to.as_ptr(),
+                0,
+            )
+        })
+    }
+
+    pub(super) fn symlink(&self, target: &Path) -> io::Result<()> {
+        let target = cstring(target.as_os_str())?;
+        let name = cstring(&self.name)?;
+        // SAFETY: both strings are NUL-terminated and the fd is live.
+        check(unsafe { libc::symlinkat(target.as_ptr(), self.dir.as_raw_fd(), name.as_ptr()) })
+    }
+
+    pub(super) fn rename(&self, to: &Self) -> io::Result<()> {
+        let from = cstring(&self.name)?;
+        let dest = cstring(&to.name)?;
+        // SAFETY: both names are NUL-terminated and both fds are live.
+        check(unsafe {
+            libc::renameat(
+                self.dir.as_raw_fd(),
+                from.as_ptr(),
+                to.dir.as_raw_fd(),
+                dest.as_ptr(),
+            )
         })
     }
 
