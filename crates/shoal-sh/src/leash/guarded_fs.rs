@@ -12,7 +12,6 @@ mod at;
 use crate::leash::{FsAccess, Policy, resolve_physical};
 use crate::value::fs_mutation::rename_at_if_unchanged;
 use crate::value::{Fs, FsEntryIdentity, ReadSeek, StdFs};
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd as _;
@@ -42,7 +41,7 @@ pub(crate) enum Purpose {
     Mutate,
     /// `rm`: the grant is spent on moving or deleting the named entry. The
     /// trash bookkeeping around it is shoal's own, outside any grant (see
-    /// [`GuardedFs::with_trash`]).
+    /// [`GuardedFs::allow_trash`]).
     Remove,
 }
 
@@ -50,8 +49,8 @@ pub(crate) struct GuardedFs<'a> {
     policy: &'a Policy,
     principal: &'a str,
     purpose: Purpose,
-    /// The central trash root and the name of the per-directory ones.
-    trash: Option<(PathBuf, OsString)>,
+    /// The trash directories this removal may inspect without a grant.
+    trash: Vec<PathBuf>,
 }
 
 impl<'a> GuardedFs<'a> {
@@ -60,40 +59,30 @@ impl<'a> GuardedFs<'a> {
             policy,
             principal,
             purpose,
-            trash: None,
+            trash: Vec::new(),
         }
     }
 
-    /// Name shoal's trash locations, which `rm` may inspect without a grant.
-    pub(crate) fn with_trash(mut self, central: PathBuf, adjacent: impl Into<OsString>) -> Self {
-        self.trash = Some((central, adjacent.into()));
-        self
+    /// Let `rm` inspect these trash directories: the central one and those
+    /// beside the entries it was granted to remove. They are matched against
+    /// resolved paths, so neither `..` nor a link leads out of them.
+    pub(crate) fn allow_trash(&mut self, roots: impl IntoIterator<Item = PathBuf>) {
+        self.trash.extend(roots);
     }
 
-    /// Whether the resolved `entry` is trash bookkeeping: inside the central
-    /// root, or a per-directory trash (or something directly in one) that is
-    /// a private directory of this user.
-    fn is_trash(&self, entry: &Path) -> bool {
-        let Some((central, adjacent)) = &self.trash else {
-            return false;
-        };
-        if self.purpose != Purpose::Remove {
-            return false;
-        }
-        resolve_physical(central).is_some_and(|central| entry.starts_with(central))
-            || [Some(entry), entry.parent()]
-                .into_iter()
-                .flatten()
-                .any(|dir| dir.file_name() == Some(adjacent) && is_private_dir(dir))
+    fn is_trash(&self, resolved: &Path) -> bool {
+        self.purpose == Purpose::Remove && self.trash.iter().any(|root| resolved.starts_with(root))
     }
 
-    /// Names in the directory at `resolved`, spelled under `path`.
+    /// Names in the directory at `resolved`, spelled under `path`. Past either
+    /// limit a `prefix` listing stops and any other fails.
     fn list(
         &self,
         path: &Path,
         resolved: &Path,
         max_entries: usize,
         max_path_bytes: usize,
+        prefix: bool,
     ) -> io::Result<Vec<PathBuf>> {
         let mut entries = Vec::new();
         let mut bytes = 0usize;
@@ -102,6 +91,9 @@ impl<'a> GuardedFs<'a> {
             let entry = path.join(name);
             bytes = bytes.saturating_add(entry.as_os_str().as_encoded_bytes().len());
             if entries.len() >= max_entries || bytes > max_path_bytes {
+                if prefix {
+                    return Ok(false);
+                }
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
@@ -230,7 +222,7 @@ impl Fs for GuardedFs<'_> {
     }
     fn metadata(&self, path: &Path) -> io::Result<fs::Metadata> {
         let resolved = resolve_physical(path).ok_or_else(|| self.denied(FsAccess::Read, path))?;
-        if !self.may_probe(&resolved) {
+        if !self.is_trash(&resolved) && !self.may_probe(&resolved) {
             return Err(self.denied(FsAccess::Read, &resolved));
         }
         pinned_metadata(&resolved)
@@ -254,7 +246,10 @@ impl Fs for GuardedFs<'_> {
     /// link's target nor what exists elsewhere is revealed.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         let resolved = resolve_physical(path).ok_or_else(|| self.denied(FsAccess::Read, path))?;
-        if !self.may_probe(&resolved) && !self.policy.leads_to_grant(self.principal, &resolved) {
+        if !self.is_trash(&resolved)
+            && !self.may_probe(&resolved)
+            && !self.policy.leads_to_grant(self.principal, &resolved)
+        {
             return Err(self.denied(FsAccess::Read, path));
         }
         pinned_metadata(&resolved).map(|_| resolved)
@@ -273,18 +268,17 @@ impl Fs for GuardedFs<'_> {
         max_path_bytes: usize,
     ) -> io::Result<Vec<PathBuf>> {
         let resolved = self.follow(FsAccess::Read, path)?;
-        self.list(path, &resolved, max_entries, max_path_bytes)
+        self.list(path, &resolved, max_entries, max_path_bytes, false)
     }
 
     fn read_dir_prefix(&self, path: &Path, max_entries: usize) -> io::Result<Vec<PathBuf>> {
         let entry = Self::entry_path(path).ok_or_else(|| self.denied(FsAccess::Read, path))?;
-        let mut entries = if self.is_trash(&entry) {
-            self.list(path, &entry, usize::MAX, usize::MAX)?
+        let resolved = if self.is_trash(&entry) {
+            entry
         } else {
-            self.read_dir(path)?
+            self.follow(FsAccess::Read, path)?
         };
-        entries.truncate(max_entries);
-        Ok(entries)
+        self.list(path, &resolved, max_entries, usize::MAX, true)
     }
     fn write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
         io::Write::write_all(&mut self.open_to_write(path, libc::O_TRUNC)?, data)
@@ -311,32 +305,27 @@ impl Fs for GuardedFs<'_> {
         let resolved = self.follow(FsAccess::Write, path)?;
         let mut ancestors: Vec<&Path> = resolved.ancestors().collect();
         ancestors.reverse();
-        // Refuse before creating anything.
-        for directory in &ancestors {
-            if !self.allows(FsAccess::Write, directory)
-                && matches!(
-                    fs::symlink_metadata(directory),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound
-                )
-            {
-                return Err(self.denied(FsAccess::Write, directory));
-            }
-        }
-        for directory in ancestors {
+        let mut creating = false;
+        for (depth, directory) in ancestors.iter().enumerate() {
             let entry = at::Entry::pin(directory)?;
-            // An ungranted ancestor is never created, only required to still
-            // be there.
-            if !self.allows(FsAccess::Write, directory) {
-                if entry.identity().is_err() {
-                    return Err(self.denied(FsAccess::Write, directory));
+            if !creating {
+                match entry.identity() {
+                    Ok(_) => continue,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
                 }
-                continue;
+                // Everything from here down is missing: refuse before
+                // creating any of it.
+                if let Some(ungranted) = ancestors[depth..]
+                    .iter()
+                    .find(|d| !self.allows(FsAccess::Write, d))
+                {
+                    return Err(self.denied(FsAccess::Write, ungranted));
+                }
+                creating = true;
             }
-            // Creating an existing directory may fail for other reasons (`/`
-            // on a read-only volume), so only a missing directory is an error.
             if let Err(error) = entry.mkdir()
                 && error.kind() != io::ErrorKind::AlreadyExists
-                && entry.open(libc::O_RDONLY | libc::O_DIRECTORY).is_err()
             {
                 return Err(error);
             }
@@ -358,14 +347,11 @@ impl Fs for GuardedFs<'_> {
     fn set_permissions(&self, path: &Path, permissions: fs::Permissions) -> io::Result<()> {
         let resolved = self.follow(FsAccess::Write, path)?;
         let entry = at::Entry::pin(&resolved)?;
-        // `fchmod` works everywhere but needs the current mode to allow an
-        // open; `fchmodat` without following is not supported everywhere.
+        // `fchmod` works everywhere but needs an open the current mode (or a
+        // running executable) may refuse; `fchmodat` needs none.
         for access in [libc::O_RDONLY, libc::O_WRONLY] {
-            match entry.open(access | libc::O_NONBLOCK) {
-                Ok(file) => return file.set_permissions(permissions),
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
-                Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {}
-                Err(error) => return Err(error),
+            if let Ok(file) = entry.open(access | libc::O_NONBLOCK) {
+                return file.set_permissions(permissions);
             }
         }
         entry.chmod(&permissions)
@@ -439,14 +425,6 @@ fn blocking(file: fs::File) -> io::Result<fs::File> {
     } else {
         Err(io::Error::last_os_error())
     }
-}
-
-/// A real directory, owned by this user and closed to everyone else.
-fn is_private_dir(path: &Path) -> bool {
-    pinned_metadata(path).is_ok_and(|m| {
-        // SAFETY: `geteuid` has no preconditions.
-        m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0
-    })
 }
 
 /// `std` metadata for a resolved path, accepted only when it describes the

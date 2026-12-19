@@ -349,46 +349,40 @@ fn copy_to_a_new_name_works_with_only_a_subtree_grant() {
 
 #[test]
 fn rm_metadata_needs_a_grant_outside_its_own_trash() {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-
     let t = tree();
     let policy = policy(&t);
-    let guard = GuardedFs::new(&policy, "agent", Purpose::Remove)
-        .with_trash(t.root.join("trash"), ".shoal-trash-test");
     let outside = t.root.join("outside");
-    for result in [
-        guard.symlink_metadata(&outside.join("secret")).map(drop),
-        guard.metadata(&outside.join("secret")).map(drop),
-        guard.read_dir_prefix(&outside, 8).map(drop),
+    let trash = t.root.join("trash");
+    let session = trash.join("session");
+    fs::create_dir_all(&session).unwrap();
+    symlink(&outside, trash.join("link")).unwrap();
+    let mut guard = GuardedFs::new(&policy, "agent", Purpose::Remove);
+    guard.allow_trash([trash.clone()]);
+    for escape in [
+        "outside/secret",
+        "trash/../outside/secret",
+        "trash/link/secret",
     ] {
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let path = t.root.join(escape);
+        for result in [
+            guard.symlink_metadata(&path).map(drop),
+            guard.metadata(&path).map(drop),
+        ] {
+            let kind = result.unwrap_err().kind();
+            assert_eq!(kind, io::ErrorKind::PermissionDenied, "{escape}");
+        }
     }
-    for escape in ["trash/../outside/secret", "trash/link/secret"] {
-        fs::create_dir_all(t.root.join("trash")).unwrap();
-        let _ = symlink(&outside, t.root.join("trash/link"));
-        let error = guard.symlink_metadata(&t.root.join(escape)).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{escape}");
-    }
-    // A look-alike that is a link, or open to others, is not shoal's trash.
-    let fake = t.root.join("work/sub/.shoal-trash-test");
-    symlink(&outside, &fake).unwrap();
-    assert!(guard.read_dir_prefix(&fake, 8).is_err());
-    assert!(guard.symlink_metadata(&fake.join("secret")).is_err());
-    let open = outside.join(".shoal-trash-test");
-    fs::create_dir(&open).unwrap();
-    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(guard.read_dir_prefix(&open, 8).is_err());
-    fs::remove_dir(&open).unwrap();
-    for trash in ["trash", "outside/.shoal-trash-test"] {
-        let session = t.root.join(trash).join("session");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&session)
-            .unwrap();
-        guard.symlink_metadata(&session).unwrap();
-        guard.read_dir_prefix(&t.root.join(trash), 8).unwrap();
-    }
+    assert!(guard.read_dir_prefix(&outside, 8).is_err());
+    assert!(guard.read_dir_prefix(&trash.join("link"), 8).is_err());
+    // A directory named like a trash elsewhere is not one of these.
+    let planted = outside.join(".shoal-trash-test");
+    fs::create_dir(&planted).unwrap();
+    assert!(guard.symlink_metadata(&planted).is_err());
+
+    guard.symlink_metadata(&session).unwrap();
+    guard.metadata(&session).unwrap();
+    guard.canonicalize(&session).unwrap();
+    assert_eq!(guard.read_dir_prefix(&trash, 1).unwrap().len(), 1);
 }
 
 /// Reached by `cp` under a umask that withholds owner read, or over a
