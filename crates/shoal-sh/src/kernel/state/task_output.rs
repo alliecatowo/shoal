@@ -15,8 +15,10 @@ struct Ring {
     bytes: VecDeque<u8>,
     /// Stream offset of `bytes[0]`.
     start: u64,
-    /// When subscribers were last told, cleared by a read.
+    /// When subscribers were last told.
     notified: Option<Instant>,
+    /// A reader has reached the end since then.
+    caught_up: bool,
     /// The task has finished; late chunks are ignored so `eof` stays true.
     closed: bool,
 }
@@ -24,6 +26,8 @@ struct Ring {
 #[derive(Default)]
 pub(crate) struct TaskOutput(Mutex<Ring>);
 
+/// Shortest gap between announcements, however fast a reader polls.
+const MIN_NOTIFY_GAP: Duration = Duration::from_secs(1);
 /// An unread announcement is repeated after this long, so a subscriber that
 /// attached late or missed it still learns there is output.
 const RENOTIFY_AFTER: Duration = Duration::from_secs(5);
@@ -36,11 +40,15 @@ pub(crate) struct OutputPage {
 }
 
 impl TaskOutput {
-    /// Append a chunk. Returns `true` when subscribers should be notified:
-    /// once, then not again until a reader has called [`TaskOutput::page`] or
-    /// [`RENOTIFY_AFTER`] passes, so a chatty child cannot flood the bounded
-    /// event channel.
+    /// Append a chunk. Returns `true` when subscribers should be notified: the
+    /// first time, then at most once per [`MIN_NOTIFY_GAP`] to a reader that
+    /// has caught up, or per [`RENOTIFY_AFTER`] otherwise, so neither a chatty
+    /// child nor a fast poller can flood the bounded event channel.
     pub(crate) fn push(&self, chunk: &[u8]) -> bool {
+        self.push_at(chunk, Instant::now())
+    }
+
+    fn push_at(&self, chunk: &[u8], now: Instant) -> bool {
         let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if ring.closed {
             return false;
@@ -49,11 +57,17 @@ impl TaskOutput {
         let excess = ring.bytes.len().saturating_sub(TASK_OUTPUT_RETAINED);
         ring.bytes.drain(..excess);
         ring.start += excess as u64;
-        let notify = ring
-            .notified
-            .is_none_or(|at| at.elapsed() >= RENOTIFY_AFTER);
+        let notify = ring.notified.is_none_or(|at| {
+            let gap = if ring.caught_up {
+                MIN_NOTIFY_GAP
+            } else {
+                RENOTIFY_AFTER
+            };
+            now.saturating_duration_since(at) >= gap
+        });
         if notify {
-            ring.notified = Some(Instant::now());
+            ring.notified = Some(now);
+            ring.caught_up = false;
         }
         notify
     }
@@ -66,7 +80,6 @@ impl TaskOutput {
     /// no more bytes can arrive, so a trailing partial character is emitted.
     pub(crate) fn page(&self, offset: u64, finished: bool) -> OutputPage {
         let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        ring.notified = None;
         let end = ring.start + ring.bytes.len() as u64;
         let mut offset = offset.clamp(ring.start, end);
         // Dropping old bytes can leave the window starting inside a character.
@@ -90,6 +103,7 @@ impl TaskOutput {
         if more || !finished {
             page.truncate(page.len() - incomplete_utf8_tail(&page));
         }
+        ring.caught_up |= offset + page.len() as u64 == end;
         OutputPage {
             offset,
             next_offset: offset + page.len() as u64,
@@ -136,11 +150,15 @@ mod tests {
     }
 
     #[test]
-    fn notification_rearms_only_after_a_read() {
+    fn announcements_are_spaced_however_often_the_reader_polls() {
         let out = TaskOutput::default();
-        assert!(out.push(b"1"));
-        assert!(!out.push(b"2"));
+        let t = Instant::now();
+        assert!(out.push_at(b"1", t));
         out.page(0, false);
-        assert!(out.push(b"3"));
+        assert!(!out.push_at(b"2", t + MIN_NOTIFY_GAP / 2));
+        assert!(out.push_at(b"3", t + MIN_NOTIFY_GAP));
+        // Unread: only the slower repeat.
+        assert!(!out.push_at(b"4", t + MIN_NOTIFY_GAP * 3));
+        assert!(out.push_at(b"5", t + MIN_NOTIFY_GAP + RENOTIFY_AFTER));
     }
 }

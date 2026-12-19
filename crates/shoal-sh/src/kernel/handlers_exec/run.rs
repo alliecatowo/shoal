@@ -192,11 +192,10 @@ impl Kernel {
         // `src` via `dispatch`, hitting this exact call again).
         evaluator.set_source(params.src.clone());
         evaluator.begin_journal_execution(Some(entry_id));
-        // Scoped to this evaluation: later uses of the session evaluator (a
-        // stream pull, the next request) must not write into this task.
-        evaluator.set_output_tap(attachment.output_tap.clone());
-        let evaluation = eval_with_position(&mut evaluator, &ast, &params.position);
-        evaluator.set_output_tap(None);
+        let evaluation = {
+            let mut tapped = TapScope::new(&mut evaluator, attachment.output_tap.clone());
+            eval_with_position(tapped.0, &ast, &params.position)
+        };
         let evaluator_entry_id = evaluator.take_last_journal_entry();
         let value = match evaluation {
             Ok(value) => value,
@@ -523,5 +522,22 @@ fn deny_hint(policy: &Policy, actor: &str) -> String {
         )
     } else {
         format!("principal `{actor}` lacks a grant for these effects; see its leash policy")
+    }
+}
+
+/// The output tap, scoped to one evaluation and cleared even on unwind: later
+/// uses of the session evaluator must not write into this task.
+struct TapScope<'a>(&'a mut crate::eval::Evaluator);
+
+impl<'a> TapScope<'a> {
+    fn new(evaluator: &'a mut crate::eval::Evaluator, tap: Option<crate::exec::OutputTap>) -> Self {
+        evaluator.set_output_tap(tap);
+        Self(evaluator)
+    }
+}
+
+impl Drop for TapScope<'_> {
+    fn drop(&mut self) {
+        self.0.set_output_tap(None);
     }
 }

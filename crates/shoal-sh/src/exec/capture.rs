@@ -350,7 +350,17 @@ struct TapReader {
 
 impl Read for TapReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.inner.read(buf)?;
+        let n = match self.inner.read(buf) {
+            Ok(n) => n,
+            Err(error) => {
+                // No continuation is coming: report what was held back.
+                if error.kind() != io::ErrorKind::Interrupted && !self.pending.is_empty() {
+                    (self.tap)(&self.pending);
+                    self.pending.clear();
+                }
+                return Err(error);
+            }
+        };
         self.pending.extend_from_slice(&buf[..n]);
         let held = if n == 0 {
             0
