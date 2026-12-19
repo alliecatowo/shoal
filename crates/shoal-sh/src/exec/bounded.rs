@@ -28,7 +28,11 @@ pub struct BoundedCommandOutput {
     pub stdout: Vec<u8>,
     /// Retained stderr prefix. See [`BoundedCommandOutput::stdout`].
     pub stderr: Vec<u8>,
-    /// Whether any output was discarded after the combined cap was reached.
+    /// Whether the retained output is known or suspected to be incomplete:
+    /// either output was discarded after the combined cap was reached, or a
+    /// pipe reader gave up its bounded post-exit drain before observing EOF
+    /// (so unread bytes may have been left in the pipe). Callers that parse
+    /// the output must treat a truncated result as partial, never as complete.
     pub truncated: bool,
     /// Whether the deadline expired before the process-group leader exited.
     pub timed_out: bool,
@@ -303,6 +307,10 @@ fn drain_pipe<R: Read>(
             post_stop_deadline = Some(Instant::now() + Duration::from_millis(50));
         }
         if stopping && post_stop_budget == 0 {
+            // Bytes may still be buffered in the pipe (a Linux pipe can hold
+            // more than one budget's worth, e.g. when spliced pages are
+            // larger than 4 KiB). Never report a partial drain as complete.
+            mark_incomplete(retained);
             return Ok(());
         }
         match reader.read(&mut chunk) {
@@ -328,6 +336,9 @@ fn drain_pipe<R: Read>(
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 if stopping {
                     if post_stop_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        // No EOF was observed: an escaped writer still holds
+                        // the pipe, or final writes were not yet visible.
+                        mark_incomplete(retained);
                         return Ok(());
                     }
                     thread::sleep(Duration::from_millis(1));
@@ -338,6 +349,14 @@ fn drain_pipe<R: Read>(
             Err(error) => return Err(error),
         }
     }
+}
+
+fn mark_incomplete(retained: &Mutex<RetainedOutput>) {
+    let mut output = match retained.lock() {
+        Ok(output) => output,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    output.truncated = true;
 }
 
 fn set_nonblocking(fd: &impl AsRawFd) -> io::Result<()> {
