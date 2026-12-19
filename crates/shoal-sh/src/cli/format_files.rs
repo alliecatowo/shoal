@@ -439,7 +439,20 @@ fn has_extended_metadata(file: &fs::File) -> io::Result<bool> {
         return Err(io::Error::last_os_error());
     }
     if count != 0 {
-        return Ok(true);
+        let mut names = vec![0_u8; count as usize];
+        let written = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len(), 0) };
+        if written < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        names.truncate(written as usize);
+        // `com.apple.provenance` is kernel-managed: the replacement file gets
+        // its own, so rewriting does not lose user metadata.
+        if names
+            .split(|byte| *byte == 0)
+            .any(|name| !name.is_empty() && name != b"com.apple.provenance")
+        {
+            return Ok(true);
+        }
     }
 
     const ACL_TYPE_EXTENDED: libc::c_int = 0x0000_0100;

@@ -47,6 +47,12 @@ pub(super) fn has_extended_attributes(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// macOS stamps this on files created by provenance-tracked processes. It is
+/// kernel-managed (reapplied to whatever writes the copy, and not removable),
+/// so it is not user metadata a copy could lose.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const SYSTEM_MANAGED_XATTR: &[u8] = b"com.apple.provenance";
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) fn has_extended_attributes(path: &Path) -> io::Result<bool> {
     use std::ffi::CString;
@@ -61,14 +67,41 @@ pub(super) fn has_extended_attributes(path: &Path) -> io::Result<bool> {
         unsafe { libc::listxattr(path.as_ptr(), std::ptr::null_mut(), 0, libc::XATTR_NOFOLLOW) };
     if count < 0 {
         let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ENOTSUP) {
+        return if error.raw_os_error() == Some(libc::ENOTSUP) {
             Ok(false)
         } else {
             Err(error)
-        }
-    } else {
-        Ok(count != 0)
+        };
     }
+    if count == 0 {
+        return Ok(false);
+    }
+    if count as usize > 64 * 1024 {
+        return Ok(true);
+    }
+    let mut names = vec![0u8; count as usize];
+    // SAFETY: `names` is writable for exactly its advertised length and
+    // `path` remains live. Growth races fail closed below.
+    let read = unsafe {
+        libc::listxattr(
+            path.as_ptr(),
+            names.as_mut_ptr().cast(),
+            names.len(),
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    if read < 0 {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(libc::ERANGE) {
+            Ok(true)
+        } else {
+            Err(error)
+        };
+    }
+    names.truncate(read as usize);
+    Ok(names
+        .split(|byte| *byte == 0)
+        .any(|name| !name.is_empty() && name != SYSTEM_MANAGED_XATTR))
 }
 
 #[cfg(not(any(
