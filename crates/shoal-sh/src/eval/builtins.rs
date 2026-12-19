@@ -71,7 +71,7 @@ pub(super) fn run(ev: &mut Evaluator, call: &CmdCall) -> VResult<Value> {
         _ => None,
     };
     #[cfg(unix)]
-    let guard = ev
+    let mut guard = ev
         .session
         .leash
         .as_ref()
@@ -86,14 +86,20 @@ pub(super) fn run(ev: &mut Evaluator, call: &CmdCall) -> VResult<Value> {
         .map(|((policy, principal), purpose)| GuardedFs::new(policy, principal, purpose));
     // `rm` is all-or-nothing: refuse before the first entry is moved.
     #[cfg(unix)]
-    if let Some(guard) = &guard
+    if let Some(guard) = &mut guard
         && call.head == "rm"
     {
+        let (central, adjacent) = trash::trash_locations();
+        let mut trash_roots: Vec<_> = crate::leash::resolve_physical(&central)
+            .into_iter()
+            .collect();
         for target in paths(&ev.exec.shell.cwd, args.clone())? {
-            guard
+            let entry = guard
                 .entry(&[FsAccess::Delete], &target)
                 .map_err(|e| ioerr("remove", &target, e).or_span(call.span))?;
+            trash_roots.extend(entry.parent().map(|parent| parent.join(&adjacent)));
         }
+        guard.allow_trash(trash_roots);
     }
     #[cfg(unix)]
     let port = guard.as_ref().map_or(fs.as_ref(), |g| g as &dyn Fs);

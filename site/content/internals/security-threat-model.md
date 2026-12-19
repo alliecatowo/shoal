@@ -478,6 +478,11 @@ planning is therefore judged by its target, and one swapped between the check an
 open fail. Refusals carry the `leash_denied` error code. Listing a readable directory also permits
 reading its entries' own metadata.
 
+`mkdir -p` needs `fs.write` on every directory it would create. A path is canonicalized only when a
+grant covers it or the path is a directory on the way to one. `rm` needs `fs.delete` on each entry
+it removes, and may inspect the central trash and the trash directory beside each such entry without
+a grant.
+
 Not covered:
 
 - Redirects; path methods such as `.read`/`.write`;
@@ -489,7 +494,6 @@ Not covered:
   not evaluated for each entry inside it.
 - Recursive deletion under `rm` runs on the entry after it has moved into quarantine, and relies on
   the quarantine directory being private.
-- `mkdir -p` requires the grant on the directory asked for, not on each ancestor it creates.
 - Hosts that install no policy, and surfaces that run without planning, have no planning-time layer.
 
 ## In-process effects are not OS-sandboxed
