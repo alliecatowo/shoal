@@ -240,7 +240,8 @@ shoal://session/cwd
 ```
 
 The result is the wire path encoding: the lossy display string plus the raw Unix
-bytes when the path is not UTF-8. There is no cwd event channel; read the view again after an
+bytes when the path is not UTF-8. Like `env` and `reef`, the read waits for any execution currently holding the session evaluator.
+There is no cwd event channel; read the view again after an
 operation that may change directory.
 
 ### `shoal://session/env`
