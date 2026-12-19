@@ -79,7 +79,7 @@ error messages never quote the rejected URI, tool name, path, body, or bearer.
 | Method | Handler module | Attached? | State class |
 |---|---|---:|---|
 | `session.attach` | `session.rs` | creates it | session/auth mutation; local retained state is isolated in `session/state.rs` |
-| `session.env/snapshot`, `kernel.status/shutdown` | `session.rs`/`lifecycle.rs` | yes | owner/session and process lifecycle |
+| `session.cwd/env/snapshot`, `kernel.status/shutdown` | `session.rs`/`lifecycle.rs` | yes | owner/session and process lifecycle |
 | `auth.token.list/create/revoke` | `handlers_auth.rs` | yes | durable credential administration with explicit `token.admin` authority |
 | `session.reef` | `session.rs` | yes | evaluator cache read |
 | `parse` | `handlers_session.rs` | no | pure syntax |
@@ -163,6 +163,11 @@ aliases/environment, adapters, WebAssembly plugins, and Reef inputs. It then ins
 authenticated kernel policy, authority-scoped jump history (or an explicit disabled policy), an
 optional second journal handle onto the same state directory, and the `user.*` language-to-wire event bridge. Init files run only when an
 inherited private-human TTY selects the interactive profile; public/bearer/headless Sessions cannot.
+
+### `session.cwd`
+
+Params are `{}`. The handler returns `{"cwd": <WirePath>}` read from the session evaluator, so it
+reflects in-session `cd`. It backs MCP's `shoal://session/cwd`.
 
 ### `session.env`
 

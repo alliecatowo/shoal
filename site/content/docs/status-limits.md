@@ -165,7 +165,6 @@ Full impact/mitigation: [Security and trust boundaries](@/docs/security.md).
 | Raw retrieval throughput | `value.get format=raw` returns at most 8 KiB of decoded content per page. | Follow `page.next_offset`; string offsets are Unicode scalars and byte/CAS offsets are octets. |
 | `blob.get` throughput | Byte `offset`/`length` pages are capped at 8 KiB after exact owner authorization. | Follow `page.next_offset`; many pages require repeated verified decompression because CAS files are compressed. |
 | MCP subscription cost | One kernel connection and OS thread per facade, routing at most 64 resource URIs. | A disconnected hub requires resubscribe/cursor reconciliation. |
-| MCP cwd resource stale | `shoal://session/cwd` is cached at attach. | Execute `pwd` or reconnect after `cd`. |
 | Task output not streaming | `/task/{id}/out` resolves whole result only after capture. | Use lifecycle events; no incremental byte cursor yet. |
 | Streams on wire | Wire stream contains only label; no chunk-pull method. | Collect/bound in language or use tasks/resources. |
 | Wait versus execution deadline | `timeout_ms` only bounds the initial response wait; optional `deadline_ms` cancels owned execution at expiry. | Inspect `deadline_exceeded`; cancellation is not rollback and escaped descendants remain platform-limited. |
@@ -376,7 +375,7 @@ Wire paths preserve raw Unix bytes alongside lossy display strings. Some other v
 - Prompt snapshots avoid arbitrary scripting in the render path; customization is structured rather than Starship/Bash-code compatible.
 - LSP is parser/local-document oriented with true incremental sync, scope-aware local symbols, document symbols, and goto-definition for local bindings plus exported members of directly used file modules. It still has no references, rename, workspace index, semantic tokens, code actions, signature help, or project/manifest graph.
 - LSP completion and definitions use parser-derived lexical scopes, not a type-aware or workspace-indexed semantic model.
-- `shoal lsp`/`shoal mcp` search `PATH`; they do not search beside the main binary. The sandbox helper has the opposite packaging constraint (searched beside executable).
+- `shoal lsp`/`shoal mcp` prefer the companion binary beside `shoal` and fall back to `PATH`. The sandbox helper is only searched beside the executable.
 
 ## Platform support
 

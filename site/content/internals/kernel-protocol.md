@@ -130,7 +130,7 @@ The router is a direct method-to-handler table:
 
 | Family | Methods |
 |---|---|
-| attachment/views | `session.attach`, `session.env`, `session.reef` |
+| attachment/views | `session.attach`, `session.cwd`, `session.env`, `session.reef` |
 | language | `parse`, `exec`, `complete`, `explain` |
 | values/blobs | `value.get`, `blob.get` |
 | tasks | `task.list`, `task.get`, `task.await`, `task.cancel`, `task.suspend`, `task.resume` |

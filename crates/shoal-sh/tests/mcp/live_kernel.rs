@@ -385,6 +385,31 @@ fn mcp_shoal_plan_distinguishes_trash_rm_from_opaque_rm() {
     );
 }
 
+/// site/content/internals/kernel-protocol.md (`shoal://session/cwd`): the view is read from the
+/// session evaluator on every request, so it follows `cd` after attach.
+#[test]
+fn mcp_session_cwd_resource_follows_cd() {
+    let live = LiveKernel::start();
+    let mut facade = Facade::connect(&live.config()).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let target = target.path().canonicalize().unwrap();
+
+    let before = read_resource(&mut facade, "shoal://session/cwd")["structuredContent"].clone();
+    let result = call_tool(
+        &mut facade,
+        "shoal_exec",
+        json!({"src": format!("cd \"{}\"", target.display())}),
+    );
+    assert_ne!(result["isError"], true, "cd failed: {result}");
+    let after = read_resource(&mut facade, "shoal://session/cwd")["structuredContent"].clone();
+
+    assert_ne!(before, after, "cwd view must follow cd");
+    assert!(
+        after.to_string().contains(&*target.to_string_lossy()),
+        "cwd view names the new directory: {after}"
+    );
+}
+
 /// site/content/internals/kernel-protocol.md (`shoal://session/env`): the session environment view is
 /// served from the session evaluator. The explicitly permissive test agent is granted a
 /// value read (`env_read=["*"]`), so `granted:true` and the values travel

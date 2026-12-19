@@ -4,6 +4,7 @@
 
 use crate::mcp::tools::{bound_text, value_within_admission};
 use crate::mcp::{BridgeError, Facade, short_ref_to_uri};
+use crate::proto::error_code::METHOD_NOT_FOUND;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -115,20 +116,14 @@ impl Facade {
             .and_then(Value::as_str)
             .ok_or("resources/read requires uri")?;
         let parsed = ParsedUri::parse(uri)?;
-        // Session state views. `cwd` is served from the cached attach result (no
-        // round-trip); `env`/`reef` read the session evaluator live via a
-        // dedicated kernel method (fresh, so in-session `cd`/env-writes/reef
-        // locks are reflected). Env is names-only unless granted (site/content/internals/kernel-protocol.md) — the
+        // Session state views, each read live from the session evaluator through
+        // a dedicated kernel method, so in-session `cd`/env-writes/reef locks
+        // are reflected. Env is names-only unless granted (site/content/internals/kernel-protocol.md) — the
         // kernel enforces that; the facade just relays.
         if parsed.root == "session" {
             let field = parsed.segments.first().map(String::as_str).unwrap_or("");
             let value = match field {
-                "cwd" => self
-                    .kernel
-                    .attach
-                    .get("cwd")
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                "cwd" => self.session_cwd()?,
                 "env" => self.call_kernel("session.env", json!({}))?,
                 "reef" => self.call_kernel("session.reef", json!({}))?,
                 _ => return Err("unsupported session view".into()),
@@ -167,6 +162,23 @@ impl Facade {
         let (method, kparams) = parsed.to_kernel_call()?;
         let value = self.call_kernel(method, kparams)?;
         Ok(value_read_result(uri, value))
+    }
+
+    /// The live cwd. A facade can reconnect to an older long-lived kernel with
+    /// no `session.cwd`; that one still answers with the attach-time value.
+    fn session_cwd(&mut self) -> Result<Value, String> {
+        let live = match self.kernel.call("session.cwd", json!({})) {
+            Ok(live) => live,
+            Err(BridgeError::Kernel(error))
+                if error.get("code").and_then(Value::as_i64)
+                    == Some(i64::from(METHOD_NOT_FOUND)) =>
+            {
+                self.kernel.attach.clone()
+            }
+            Err(BridgeError::Kernel(error)) => return Err(safe_kernel_error(&error, "resource")),
+            Err(_) => return Err("kernel transport failed while reading resource".into()),
+        };
+        Ok(live.get("cwd").cloned().unwrap_or(Value::Null))
     }
 
     /// One kernel JSON-RPC call with the resource layer's error convention: a

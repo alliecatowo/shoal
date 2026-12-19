@@ -178,6 +178,7 @@ unattached caller before approval or storage access.
 | Method | Attachment | Summary |
 | --- | --- | --- |
 | `session.attach` | no | Select session and principal. |
+| `session.cwd` | yes | Live working directory. |
 | `session.env` | yes | Live policy-filtered environment. |
 | `session.reef` | yes | Live Reef scope/bindings. |
 | `parse` | no | Parse source to versioned AST. |
@@ -224,6 +225,11 @@ boolean, including `false` for a well-formed absent ID. Revocation invalidates a
 its next request.
 
 ## Session inspection
+
+### `session.cwd`
+
+Params are `{}`. The result is `{"cwd": <path>}`, the session evaluator's current directory in the
+same encoding `session.attach` uses.
 
 ### `session.env`
 

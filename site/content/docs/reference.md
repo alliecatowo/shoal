@@ -296,7 +296,7 @@ Dynamic forms are `task.{id}` and `user.{name}`. There is no currently advertise
 ## Kernel method inventory
 
 ```text
-session.attach  session.env  session.reef
+session.attach  session.cwd  session.env  session.reef
 parse           complete     explain
 exec            value.get    blob.get
 journal.query

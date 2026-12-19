@@ -43,7 +43,7 @@ The MCP facade implements:
 | --- | --- | --- |
 | `shoal://journal` | `journal` | Structured execution journal. |
 | `shoal://jobs` | `jobs` | Background task table. |
-| `shoal://session/cwd` | `cwd` | Working directory captured at MCP attachment time. |
+| `shoal://session/cwd` | `cwd` | Live session working directory. |
 | `shoal://session/env` | `env` | Live environment view, with values policy-gated. |
 | `shoal://session/reef` | `reef` | Live active Reef scope and tool bindings. |
 | `shoal://pty` | `pty` | Open interactive PTY summaries. |
@@ -232,13 +232,17 @@ The short reference currently excludes source/session/principal from its hash an
 
 ### `shoal://session/cwd`
 
-This view is served from the MCP facade's cached `session.attach` result. It is the directory at the time that MCP process attached, not a guaranteed live view after an in-session `cd`:
+This is a live kernel read (`session.cwd`) of the session evaluator's working directory, so it follows
+`cd`:
 
 ```text
 shoal://session/cwd
 ```
 
-If exact current directory matters after mutation, evaluate `pwd` or reconnect the facade. This cache asymmetry is a current implementation limitation.
+The result is the wire path encoding: the lossy display string plus the raw Unix
+bytes when the path is not UTF-8. Like `env` and `reef`, the read waits for any execution currently holding the session evaluator.
+There is no cwd event channel; read the view again after an
+operation that may change directory.
 
 ### `shoal://session/env`
 
