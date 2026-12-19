@@ -270,15 +270,13 @@ impl Fs for GuardedFs<'_> {
         ancestors.reverse();
         for directory in ancestors {
             let entry = at::Entry::pin(directory)?;
-            match entry.mkdir() {
-                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
-                    // Creating an existing directory may fail for other
-                    // reasons (`/` on a read-only volume).
-                    if entry.open(libc::O_RDONLY | libc::O_DIRECTORY).is_err() {
-                        return Err(error);
-                    }
-                }
-                _ => {}
+            // Creating an existing directory may fail for other reasons (`/`
+            // on a read-only volume), so only a missing directory is an error.
+            if let Err(error) = entry.mkdir()
+                && error.kind() != io::ErrorKind::AlreadyExists
+                && entry.open(libc::O_RDONLY | libc::O_DIRECTORY).is_err()
+            {
+                return Err(error);
             }
         }
         let made = at::Entry::pin(&resolved)?;
