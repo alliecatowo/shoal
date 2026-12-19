@@ -15,10 +15,8 @@ struct Ring {
     bytes: VecDeque<u8>,
     /// Stream offset of `bytes[0]`.
     start: u64,
-    /// When subscribers were last told.
-    notified: Option<Instant>,
-    /// A reader has reached the end since then.
-    caught_up: bool,
+    /// When subscribers were last told, and how long to wait before the next.
+    notified: Option<(Instant, Duration)>,
     /// The task has finished; late chunks are ignored so `eof` stays true.
     closed: bool,
 }
@@ -26,11 +24,11 @@ struct Ring {
 #[derive(Default)]
 pub(crate) struct TaskOutput(Mutex<Ring>);
 
-/// Shortest gap between announcements, however fast a reader polls.
-const MIN_NOTIFY_GAP: Duration = Duration::from_secs(1);
-/// An unread announcement is repeated after this long, so a subscriber that
-/// attached late or missed it still learns there is output.
-const RENOTIFY_AFTER: Duration = Duration::from_secs(5);
+/// The gap between announcements starts here and doubles each time, up to
+/// [`MAX_NOTIFY_GAP`]. Reads do not reset it, so neither a chatty child nor a
+/// fast poller can flood the bounded event ring.
+const FIRST_NOTIFY_GAP: Duration = Duration::from_secs(1);
+const MAX_NOTIFY_GAP: Duration = Duration::from_secs(30);
 
 pub(crate) struct OutputPage {
     pub(crate) offset: u64,
@@ -41,9 +39,7 @@ pub(crate) struct OutputPage {
 
 impl TaskOutput {
     /// Append a chunk. Returns `true` when subscribers should be notified: the
-    /// first time, then at most once per [`MIN_NOTIFY_GAP`] to a reader that
-    /// has caught up, or per [`RENOTIFY_AFTER`] otherwise, so neither a chatty
-    /// child nor a fast poller can flood the bounded event channel.
+    /// first time, then at growing intervals while output keeps arriving.
     pub(crate) fn push(&self, chunk: &[u8]) -> bool {
         self.push_at(chunk, Instant::now())
     }
@@ -57,19 +53,15 @@ impl TaskOutput {
         let excess = ring.bytes.len().saturating_sub(TASK_OUTPUT_RETAINED);
         ring.bytes.drain(..excess);
         ring.start += excess as u64;
-        let notify = ring.notified.is_none_or(|at| {
-            let gap = if ring.caught_up {
-                MIN_NOTIFY_GAP
-            } else {
-                RENOTIFY_AFTER
-            };
-            now.saturating_duration_since(at) >= gap
-        });
-        if notify {
-            ring.notified = Some(now);
-            ring.caught_up = false;
-        }
-        notify
+        let gap = match ring.notified {
+            None => FIRST_NOTIFY_GAP,
+            Some((at, gap)) if now.saturating_duration_since(at) >= gap => {
+                (gap * 2).min(MAX_NOTIFY_GAP)
+            }
+            Some(_) => return false,
+        };
+        ring.notified = Some((now, gap));
+        true
     }
 
     pub(crate) fn close(&self) {
@@ -79,11 +71,12 @@ impl TaskOutput {
     /// Read from `offset` (clamped into the retained window). `finished` says
     /// no more bytes can arrive, so a trailing partial character is emitted.
     pub(crate) fn page(&self, offset: u64, finished: bool) -> OutputPage {
-        let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let end = ring.start + ring.bytes.len() as u64;
+        let evicted = offset < ring.start;
         let mut offset = offset.clamp(ring.start, end);
         // Dropping old bytes can leave the window starting inside a character.
-        if offset == ring.start && ring.start > 0 {
+        if evicted {
             offset += ring
                 .bytes
                 .iter()
@@ -103,7 +96,6 @@ impl TaskOutput {
         if more || !finished {
             page.truncate(page.len() - incomplete_utf8_tail(&page));
         }
-        ring.caught_up |= offset + page.len() as u64 == end;
         OutputPage {
             offset,
             next_offset: offset + page.len() as u64,
@@ -150,15 +142,16 @@ mod tests {
     }
 
     #[test]
-    fn announcements_are_spaced_however_often_the_reader_polls() {
+    fn announcements_back_off_however_often_the_reader_polls() {
         let out = TaskOutput::default();
         let t = Instant::now();
-        assert!(out.push_at(b"1", t));
-        out.page(0, false);
-        assert!(!out.push_at(b"2", t + MIN_NOTIFY_GAP / 2));
-        assert!(out.push_at(b"3", t + MIN_NOTIFY_GAP));
-        // Unread: only the slower repeat.
-        assert!(!out.push_at(b"4", t + MIN_NOTIFY_GAP * 3));
-        assert!(out.push_at(b"5", t + MIN_NOTIFY_GAP + RENOTIFY_AFTER));
+        let sent = (0..600)
+            .filter(|&second| {
+                out.page(0, false);
+                out.push_at(b"x", t + Duration::from_secs(second))
+            })
+            .count();
+        // Ten minutes of continuous output and polling.
+        assert!((20..=25).contains(&sent), "{sent} announcements");
     }
 }

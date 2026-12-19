@@ -145,7 +145,7 @@ impl Facade {
             // `?offset=` pages the live output, running or finished.
             if let Some(offset) = optional_number::<u64>(&parsed.query, "offset")? {
                 if parsed.query.len() > 1 {
-                    return Err("offset cannot be combined with other query parameters".into());
+                    return Err("offset must be the only query parameter".into());
                 }
                 let page =
                     self.call_kernel("task.output", json!({"task": task, "offset": offset}))?;

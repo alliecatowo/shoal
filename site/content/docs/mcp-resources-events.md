@@ -217,7 +217,7 @@ While a task is still running—or if it failed before producing a captured valu
 `?offset=N` pages the live output of external commands, running or finished:
 `{task,state,offset,next_offset,text,eof}`. Pass `next_offset` back to continue. Pages are at most
 8 KiB and the last 64 KiB is retained. `offset` cannot be combined with `path`, `slice`, `format` or
-`elide`. The page includes output the script captured into variables, not only what it returns. Builtin output,
+`elide`; on a task with no result yet, those four are ignored. The page includes output the script captured into variables, not only what it returns. Builtin output,
 PTY-mode commands and `spawn` blocks are not live. Subscribing announces that something changed; it does not push
 bytes, so read after each update.
 
