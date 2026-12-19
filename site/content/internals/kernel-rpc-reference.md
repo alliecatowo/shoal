@@ -441,8 +441,8 @@ environment, layers string overrides, defaults to 80×24, optionally gates a con
 pinning is active, derives a sandbox, then opens the real PTY and vt100 emulator.
 
 Result is `{pty_id,pid,cols,rows,cmd}` with actual clamped size. Spawn/policy errors use the dedicated
-PTY/Leash codes. The PTY path evaluates only the ProcSpawn pin gate explicitly; review effect parity
-when adding env/cwd/filesystem policy semantics.
+PTY/Leash codes. The open is judged as an `Opaque` + `ProcSpawn` plan, plus `EnvWrite` for every name
+in `env`, so overrides need the principal's `env_write` grant.
 
 ### `pty.send`
 

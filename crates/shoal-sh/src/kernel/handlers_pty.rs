@@ -74,17 +74,22 @@ impl Kernel {
         // permissive human is unchanged. `sandbox_for` then applies the same OS
         // confinement `exec` children get.
         let bin_hash = crate::exec::resolve_and_hash_in(&argv, &env, &cwd).unwrap_or_default();
-        let pty_plan = Plan::new(
-            vec![
-                Effect::Opaque,
-                Effect::ProcSpawn {
-                    bin_hash,
-                    argv0: p.cmd.clone(),
-                },
-            ],
-            Reversibility::Irreversible,
-            Estimates::default(),
-        );
+        let mut effects = vec![
+            Effect::Opaque,
+            Effect::ProcSpawn {
+                bin_hash,
+                argv0: p.cmd.clone(),
+            },
+        ];
+        // Caller-supplied overrides (`LD_PRELOAD`, `GIT_SSH_COMMAND`, …) can
+        // change what a pinned binary runs, so they need the same `env_write`
+        // grant as setting them in the language would.
+        if !p.env.is_empty() {
+            effects.push(Effect::EnvWrite {
+                names: p.env.keys().cloned().collect(),
+            });
+        }
+        let pty_plan = Plan::new(effects, Reversibility::Irreversible, Estimates::default());
         match self.policy.evaluate_plan(&actor, &pty_plan) {
             Verdict::Allow => {}
             Verdict::ApprovalRequired => {
