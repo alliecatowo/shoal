@@ -38,3 +38,35 @@ fn pty_open_is_denied_for_principals_exec_denies() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(!marker.exists(), "denied pty.open must not run the program");
 }
+
+/// `pty.open`'s `env` overrides are environment writes: without the grant a
+/// caller could inject a loader variable into an otherwise pinned program.
+#[test]
+fn pty_env_overrides_require_env_write() {
+    let policy = Policy::from_toml(
+        "[principal.\"agent:pty\"]\nopaque='allow'\nauto_apply='in-grant'\nenv_write=[\"COLUMNS\"]\n",
+    )
+    .unwrap();
+    let kernel = Kernel::with_policy(policy);
+    let session = kernel.session("pty-env", "agent:pty").unwrap();
+    let mut attached = Some(Attachment {
+        session,
+        principal: "agent:pty".into(),
+        can_approve: false,
+        tty: false,
+        cancel_epoch: None,
+        bearer: None,
+        security_epoch: ATTACH_SECURITY_EPOCH,
+        connection_trust: ConnectionTrust::EmbeddedHuman,
+    });
+    let error = kernel
+        .handle_pty_open(
+            json!({"cmd":"true","env":{"COLUMNS":"80","LD_PRELOAD":"/tmp/x.so"}}),
+            &mut attached,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, LEASH_DENIED);
+    kernel
+        .handle_pty_open(json!({"cmd":"true","env":{"COLUMNS":"80"}}), &mut attached)
+        .unwrap();
+}
