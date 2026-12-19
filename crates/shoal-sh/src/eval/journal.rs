@@ -667,8 +667,7 @@ impl Evaluator {
     /// stale content. Refusing leaves the operation honestly non-reversible.
     fn snapshot_prior(&mut self, entry: i64, path: &Path) -> Option<String> {
         let bytes = match self
-            .host
-            .fs
+            .write_fs()
             .read_bounded_stable(path, MAX_JOURNAL_UNDO_SNAPSHOT_BYTES)
         {
             Ok(bytes) => bytes,
@@ -677,6 +676,9 @@ impl Evaluator {
             // journal or turn the subsequent successful mutation into an
             // indeterminate persistence failure.
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => return None,
+            // The write this precedes is refused too.
+            #[cfg(unix)]
+            Err(error) if crate::leash::guarded_fs::is_denial(&error) => return None,
             Err(error) => {
                 self.note_journal_failure("undo snapshot read", error);
                 return None;

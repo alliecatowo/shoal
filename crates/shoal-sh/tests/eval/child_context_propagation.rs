@@ -50,7 +50,7 @@ fn cat_src(file: &Path) -> String {
 /// spawn gate denies it before exec with `spawn_denied`.
 fn spawn_pinned_policy(entry: &str) -> Policy {
     Policy::from_toml(&format!(
-        "[principal.agent]\nopaque='allow'\nproc_spawn = [\"{entry}\"]\n"
+        "[principal.agent]\nopaque='allow'\nproc_spawn = [\"{entry}\"]\nfs.read = ['/**']\n"
     ))
     .expect("spawn-pinned policy parses")
 }

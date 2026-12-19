@@ -14,6 +14,10 @@ fn path_limit(path: &Path, detail: impl std::fmt::Display) -> ErrorVal {
 }
 
 fn path_io_error(path: &Path, error: std::io::Error) -> ErrorVal {
+    #[cfg(unix)]
+    if crate::leash::guarded_fs::is_denial(&error) {
+        return crate::value::methods::sink_error(path, error);
+    }
     let code = if error.kind() == std::io::ErrorKind::NotFound {
         "not_found"
     } else {
@@ -117,16 +121,13 @@ impl Evaluator {
         } else {
             self.exec.shell.cwd.join(path)
         };
+        let fs = self.read_fs();
         let open = || {
-            self.host
-                .fs
-                .open_read(&absolute)
+            fs.open_read(&absolute)
                 .map_err(|error| path_io_error(&absolute, error))
         };
         let metadata = || {
-            self.host
-                .fs
-                .metadata(&absolute)
+            fs.metadata(&absolute)
                 .map_err(|error| path_io_error(&absolute, error))
         };
         match name {
@@ -151,21 +152,18 @@ impl Evaluator {
                 MAX_PATH_READ_LINES,
                 MAX_PATH_LINES_RETAINED_BYTES,
             ),
-            "exists" => Ok(Value::Bool(self.host.fs.metadata(&absolute).is_ok())),
-            "is_dir" => Ok(Value::Bool(
-                self.host
-                    .fs
-                    .metadata(&absolute)
-                    .map(|m| m.is_dir())
-                    .unwrap_or(false),
-            )),
-            "is_file" => Ok(Value::Bool(
-                self.host
-                    .fs
-                    .metadata(&absolute)
-                    .map(|m| m.is_file())
-                    .unwrap_or(false),
-            )),
+            // A refusal is an error, not a "no".
+            "exists" | "is_dir" | "is_file" => match fs.metadata(&absolute) {
+                #[cfg(unix)]
+                Err(error) if crate::leash::guarded_fs::is_denial(&error) => {
+                    Err(path_io_error(&absolute, error))
+                }
+                found => Ok(Value::Bool(found.is_ok_and(|m| match name {
+                    "is_dir" => m.is_dir(),
+                    "is_file" => m.is_file(),
+                    _ => true,
+                }))),
+            },
             "size" => Ok(Value::Size(metadata()?.len())),
             "modified" => Ok(metadata()?
                 .modified()

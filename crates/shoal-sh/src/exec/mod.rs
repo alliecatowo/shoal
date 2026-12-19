@@ -311,6 +311,9 @@ impl CaptureSpill {
     }
 }
 
+/// A file already opened for a child's stdin.
+pub type OpenedStdin = Arc<std::fs::File>;
+
 /// What to connect to the child's stdin.
 ///
 /// In [`ExecMode::Capture`] the variants map directly onto the child's fd 0.
@@ -329,6 +332,8 @@ pub enum StdinSpec {
     Bytes(Vec<u8>),
     /// Feed the contents of a file.
     File(PathBuf),
+    /// Feed an already opened file, so no path is followed at spawn time.
+    Opened(OpenedStdin),
     /// Feed bounded chunks supplied incrementally by an owning producer.
     /// Supported only by [`ExecMode::Capture`].
     Stream(StdinStream),

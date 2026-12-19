@@ -36,13 +36,28 @@ fn read_source_utf8(path: &Path, kind: &str, reader: impl Read) -> Result<String
 
 impl Evaluator {
     pub(crate) fn read_shoal_source(&self, path: &Path, kind: &str) -> VResult<String> {
-        if !self.host.fs.is_file(path) {
+        let fs = self.read_fs();
+        let metadata = fs.metadata(path);
+        #[cfg(unix)]
+        if let Err(error) = &metadata
+            && crate::leash::guarded_fs::is_denial(error)
+        {
+            return Err(ErrorVal::new(
+                "leash_denied",
+                format!("cannot read {kind} {}: {error}", path.display()),
+            ));
+        }
+        if !metadata.is_ok_and(|m| m.is_file()) {
             return Err(ErrorVal::new(
                 "source_not_file",
                 format!("{kind} {} is not a regular file", path.display()),
             ));
         }
-        let reader = self.host.fs.open_read(path).map_err(|error| {
+        let reader = fs.open_read(path).map_err(|error| {
+            #[cfg(unix)]
+            if crate::leash::guarded_fs::is_denial(&error) {
+                return crate::value::methods::sink_error(path, error);
+            }
             ErrorVal::new(
                 "io_error",
                 format!("cannot read {kind} {}: {error}", path.display()),
@@ -64,10 +79,11 @@ impl Evaluator {
     /// Read only a bounded script header. A non-UTF-8 body after the first
     /// newline does not invalidate an otherwise valid shebang.
     pub(crate) fn read_shebang_line(&self, path: &Path) -> Option<String> {
-        if !self.host.fs.is_file(path) {
+        let fs = self.read_fs();
+        if !fs.is_file(path) {
             return None;
         }
-        let reader = self.host.fs.open_read(path).ok()?;
+        let reader = fs.open_read(path).ok()?;
         let mut bytes = Vec::with_capacity(256);
         reader
             .take((SHEBANG_MAX_BYTES + 1) as u64)

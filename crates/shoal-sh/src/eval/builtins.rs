@@ -4,7 +4,7 @@ use crate::exec::CancelToken;
 #[cfg(unix)]
 use crate::leash::FsAccess;
 #[cfg(unix)]
-use crate::leash::guarded_fs::{GuardedFs, LeashDenied, Purpose};
+use crate::leash::guarded_fs::{GuardedFs, Purpose, is_denial};
 use crate::value::{ErrorVal, Fs, Record, VResult, Value};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -217,7 +217,7 @@ fn admitted_path_output(paths: &[PathBuf]) -> VResult<OutputValues> {
 }
 fn ioerr(op: &str, p: &Path, e: std::io::Error) -> ErrorVal {
     #[cfg(unix)]
-    let denied = e.get_ref().is_some_and(|inner| inner.is::<LeashDenied>());
+    let denied = is_denial(&e);
     #[cfg(not(unix))]
     let denied = false;
     let code = if denied { "leash_denied" } else { "custom" };

@@ -352,7 +352,6 @@ impl Evaluator {
         let Value::Outcome(out) = &value else {
             return Ok(value);
         };
-        let fs = self.host.fs.clone();
         if let Some(output) = redirects.output() {
             match output.kind {
                 // Undo (site/content/internals/language-conformance-contract.md): an external command's `> file` / `>> file`
@@ -363,9 +362,10 @@ impl Evaluator {
                     let target = output.path.clone();
                     let undo_pre = self.redirect_undo_pre(&target);
                     let mut reader = out.open_stdout()?;
-                    let mut writer = fs
+                    let mut writer = self
+                        .write_fs()
                         .open_write(&target)
-                        .map_err(|e| ErrorVal::new("custom", e.to_string()))?;
+                        .map_err(|e| crate::value::methods::sink_error(&target, e))?;
                     std::io::copy(&mut reader, &mut writer)
                         .map_err(|e| ErrorVal::new("custom", e.to_string()))?;
                     self.overwrite_undo_post(undo_pre);
@@ -374,9 +374,10 @@ impl Evaluator {
                     let target = output.path.clone();
                     let undo_pre = self.redirect_undo_pre(&target);
                     let mut reader = out.open_stdout()?;
-                    let mut writer = fs
+                    let mut writer = self
+                        .write_fs()
                         .open_append(&target)
-                        .map_err(|e| ErrorVal::new("custom", e.to_string()))?;
+                        .map_err(|e| crate::value::methods::sink_error(&target, e))?;
                     std::io::copy(&mut reader, &mut writer)
                         .map_err(|e| ErrorVal::new("custom", e.to_string()))?;
                     self.overwrite_undo_post(undo_pre);

@@ -779,11 +779,19 @@ fn production_evaluator_has_only_explicit_ambient_filesystem_exceptions() {
         },
         ExpectedLine {
             file: "path_access.rs",
-            text: ".map(|m| m.is_dir())",
+            text: "\"is_dir\" => m.is_dir(),",
         },
         ExpectedLine {
             file: "path_access.rs",
-            text: ".map(|m| m.is_file())",
+            text: "\"is_file\" => m.is_file(),",
+        },
+        ExpectedLine {
+            file: "modules.rs",
+            text: "Ok(metadata) if metadata.is_file() => {",
+        },
+        ExpectedLine {
+            file: "source.rs",
+            text: "if !metadata.is_ok_and(|m| m.is_file()) {",
         },
         ExpectedLine {
             file: "script.rs",

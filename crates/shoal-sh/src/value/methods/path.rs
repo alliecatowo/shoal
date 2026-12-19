@@ -74,7 +74,7 @@ pub(crate) fn save(ctx: &mut dyn CallCtx, v: Value, path: &Value, append: bool) 
     } else {
         ctx.fs().write(&p, &bytes)
     };
-    res.map_err(|e| ErrorVal::new("custom", format!("{}: {e}", p.display())))?;
+    res.map_err(|error| sink_error(&p, error))?;
     Ok(v)
 }
 
@@ -91,10 +91,20 @@ pub(crate) fn save_cas(
     } else {
         ctx.fs().open_write(&p)
     }
-    .map_err(|error| ErrorVal::new("custom", format!("{}: {error}", p.display())))?;
+    .map_err(|error| sink_error(&p, error))?;
     io::copy(&mut reader, &mut writer)
         .map_err(|error| ErrorVal::new("custom", format!("{}: {error}", p.display())))?;
     Ok(Value::CasBytes(value))
+}
+
+/// A file that could not be reached. A leash refusal keeps its own code.
+pub(crate) fn sink_error(path: &Path, error: io::Error) -> ErrorVal {
+    #[cfg(unix)]
+    let denied = crate::leash::guarded_fs::is_denial(&error);
+    #[cfg(not(unix))]
+    let denied = false;
+    let code = if denied { "leash_denied" } else { "custom" };
+    ErrorVal::new(code, format!("{}: {error}", path.display()))
 }
 
 fn output_path(ctx: &dyn CallCtx, path: &Value) -> VResult<PathBuf> {

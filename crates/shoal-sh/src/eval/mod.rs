@@ -344,7 +344,54 @@ impl Evaluator {
     /// resolves to no OS confinement for a spawn, so normal use never
     /// regresses; only a scoped principal actually restricts a child.
     pub fn set_leash_policy(&mut self, policy: LeashPolicy, principal: impl Into<String>) {
-        self.session.leash = Some((policy, principal.into()));
+        let principal = principal.into();
+        #[cfg(unix)]
+        {
+            use crate::leash::guarded_fs::{GuardedFs, Purpose};
+            let guard = |purpose| Arc::new(GuardedFs::new(&policy, &principal, purpose));
+            self.session.read_guard =
+                (!policy.fs_read_unrestricted(&principal)).then(|| guard(Purpose::Read));
+            self.session.write_guard =
+                (!policy.fs_unrestricted(&principal)).then(|| guard(Purpose::Mutate));
+        }
+        self.session.leash = Some((policy, principal));
+    }
+
+    /// The guard over in-process reads outside builtins, when `fs.read` is
+    /// restricted and the installed port reaches the OS itself.
+    #[cfg(unix)]
+    pub(crate) fn read_guard(&self) -> Option<&Arc<crate::leash::guarded_fs::GuardedFs>> {
+        self.session
+            .read_guard
+            .as_ref()
+            .filter(|_| self.host.fs.is_real_filesystem())
+    }
+
+    /// The same for redirects and `.save`/`.append`.
+    #[cfg(unix)]
+    pub(crate) fn write_guard(&self) -> Option<&crate::leash::guarded_fs::GuardedFs> {
+        self.session
+            .write_guard
+            .as_deref()
+            .filter(|_| self.host.fs.is_real_filesystem())
+    }
+
+    /// The port in-process reads go through.
+    pub(crate) fn read_fs(&self) -> Arc<dyn Fs> {
+        #[cfg(unix)]
+        if let Some(guard) = self.read_guard() {
+            return guard.clone();
+        }
+        self.host.fs.clone()
+    }
+
+    /// The port in-process writes go through.
+    pub(crate) fn write_fs(&self) -> &dyn Fs {
+        #[cfg(unix)]
+        if let Some(guard) = self.write_guard() {
+            return guard;
+        }
+        &*self.host.fs
     }
 
     /// Convenience over [`Evaluator::set_leash_policy`]: load the per-user leash
@@ -771,9 +818,10 @@ impl CallCtx for Evaluator {
     }
     /// Hand value methods the evaluator's *injected* Fs port, not the trait's
     /// `StdFs` default, so `.save`/`.append` write sinks are mediated by
-    /// whatever adapter `set_fs` installed (HR-C follow-through wire).
+    /// whatever adapter `set_fs` installed (HR-C follow-through wire), and by
+    /// the leash guard under restricted grants.
     fn fs(&self) -> &dyn Fs {
-        &*self.host.fs
+        self.write_fs()
     }
 }
 

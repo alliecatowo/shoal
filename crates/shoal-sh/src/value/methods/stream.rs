@@ -129,7 +129,7 @@ fn stream_save(ctx: &mut dyn CallCtx, s: StreamVal, path: &Value) -> VResult<Val
     let mut file = ctx
         .fs()
         .open_append(&p)
-        .map_err(|e| ErrorVal::new("custom", format!("{}: {e}", p.display())))?;
+        .map_err(|error| super::path::sink_error(&p, error))?;
     let mut up = s.take_upstream()?;
     drive_stream(ctx, &mut *up, |_ctx, v| {
         let mut bytes = value_line_bytes(&v)?;

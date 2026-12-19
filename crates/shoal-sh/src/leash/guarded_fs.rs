@@ -1,4 +1,5 @@
-//! The filesystem port builtins use under a restricted principal: every
+//! The filesystem port used under a restricted principal by builtins,
+//! redirects, path methods, stream sources and source loading: every
 //! access is re-checked against the grants at the moment it happens, on the
 //! path the OS will really reach (site/content/internals/security-threat-model.md).
 //!
@@ -11,7 +12,7 @@ mod at;
 
 use crate::leash::{FsAccess, Policy, resolve_physical};
 use crate::value::fs_mutation::rename_at_if_unchanged;
-use crate::value::{Fs, FsEntryIdentity, ReadSeek, StdFs};
+use crate::value::{Fs, FsEntryIdentity, FsFileSnapshot, ReadSeek, StdFs, collect_bounded_stable};
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd as _;
@@ -31,6 +32,13 @@ impl std::fmt::Display for LeashDenied {
 
 impl std::error::Error for LeashDenied {}
 
+/// Whether `error` is a leash refusal rather than an OS failure.
+pub(crate) fn is_denial(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<LeashDenied>())
+}
+
 /// What the guarded builtin does with the paths it is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -45,19 +53,19 @@ pub(crate) enum Purpose {
     Remove,
 }
 
-pub(crate) struct GuardedFs<'a> {
-    policy: &'a Policy,
-    principal: &'a str,
+pub(crate) struct GuardedFs {
+    policy: Policy,
+    principal: String,
     purpose: Purpose,
     /// The trash directories this removal may inspect without a grant.
     trash: Vec<PathBuf>,
 }
 
-impl<'a> GuardedFs<'a> {
-    pub(crate) fn new(policy: &'a Policy, principal: &'a str, purpose: Purpose) -> Self {
+impl GuardedFs {
+    pub(crate) fn new(policy: &Policy, principal: &str, purpose: Purpose) -> Self {
         Self {
-            policy,
-            principal,
+            policy: policy.clone(),
+            principal: principal.to_owned(),
             purpose,
             trash: Vec::new(),
         }
@@ -125,7 +133,7 @@ impl<'a> GuardedFs<'a> {
 
     fn allows(&self, access: FsAccess, resolved: &Path) -> bool {
         self.policy
-            .allows_resolved(self.principal, access, resolved)
+            .allows_resolved(&self.principal, access, resolved)
     }
 
     /// Whether metadata of `resolved` may be seen for this purpose.
@@ -145,6 +153,35 @@ impl<'a> GuardedFs<'a> {
         }
     }
 
+    /// Refuse `path` before anything runs on its behalf. The access itself is
+    /// checked again when it happens.
+    pub(crate) fn check(&self, access: FsAccess, path: &Path) -> io::Result<()> {
+        self.follow(access, path).map(drop)
+    }
+
+    /// Open `path` for reading, as for a `< file` redirect.
+    pub(crate) fn open_input(&self, path: &Path) -> io::Result<fs::File> {
+        self.pinned_input(FsAccess::Read, path)
+    }
+
+    fn pinned_input(&self, access: FsAccess, path: &Path) -> io::Result<fs::File> {
+        let resolved = self.follow(access, path)?;
+        // Opening a FIFO with no writer blocks in the kernel, out of reach of
+        // cancellation: open non-blocking, then refuse it.
+        let file = at::Entry::pin(&resolved)?.open(libc::O_RDONLY | libc::O_NONBLOCK)?;
+        let kind = file.metadata()?.file_type();
+        if kind.is_fifo() || kind.is_socket() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is a FIFO or socket, not a readable file",
+                    resolved.display()
+                ),
+            ));
+        }
+        blocking(file)
+    }
+
     fn open_to_write(&self, path: &Path, flags: libc::c_int) -> io::Result<fs::File> {
         let resolved = self.follow(FsAccess::Write, path)?;
         // A FIFO with no reader would block the open; fail it instead.
@@ -155,7 +192,11 @@ impl<'a> GuardedFs<'a> {
 
     /// Resolve every symlink in `path` and require `access` to the result.
     fn follow(&self, access: FsAccess, path: &Path) -> io::Result<PathBuf> {
-        let resolved = resolve_physical(path).ok_or_else(|| self.denied(access, path))?;
+        // A relative path would be judged against the process cwd.
+        let resolved = Some(path)
+            .filter(|path| path.is_absolute())
+            .and_then(resolve_physical)
+            .ok_or_else(|| self.denied(access, path))?;
         if self.allows(access, &resolved) {
             Ok(resolved)
         } else {
@@ -188,7 +229,7 @@ fn unsupported<T>() -> io::Result<T> {
     ))
 }
 
-impl Fs for GuardedFs<'_> {
+impl Fs for GuardedFs {
     fn is_real_filesystem(&self) -> bool {
         false
     }
@@ -204,21 +245,17 @@ impl Fs for GuardedFs<'_> {
         Ok(text)
     }
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
-        let resolved = self.follow(FsAccess::Read, path)?;
-        // Opening a FIFO with no writer blocks in the kernel, out of reach of
-        // cancellation: open non-blocking, then refuse it.
-        let file = at::Entry::pin(&resolved)?.open(libc::O_RDONLY | libc::O_NONBLOCK)?;
-        let kind = file.metadata()?.file_type();
-        if kind.is_fifo() || kind.is_socket() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "{} is a FIFO or socket, not a readable file",
-                    resolved.display()
-                ),
-            ));
-        }
-        Ok(Box::new(blocking(file)?))
+        Ok(Box::new(self.open_input(path)?))
+    }
+    /// The prior bytes an overwrite is about to destroy, kept for `undo`. The
+    /// principal is never shown them, so the write grant covers the read.
+    fn read_bounded_stable(&self, path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+        let mut file = self.pinned_input(FsAccess::Write, path)?;
+        let before = FsFileSnapshot::from_metadata(&file.metadata()?);
+        let after = file.try_clone()?;
+        collect_bounded_stable(&mut file, &before, limit, || {
+            Ok(FsFileSnapshot::from_metadata(&after.metadata()?))
+        })
     }
     fn metadata(&self, path: &Path) -> io::Result<fs::Metadata> {
         let resolved = resolve_physical(path).ok_or_else(|| self.denied(FsAccess::Read, path))?;
@@ -248,7 +285,7 @@ impl Fs for GuardedFs<'_> {
         let resolved = resolve_physical(path).ok_or_else(|| self.denied(FsAccess::Read, path))?;
         if !self.is_trash(&resolved)
             && !self.may_probe(&resolved)
-            && !self.policy.leads_to_grant(self.principal, &resolved)
+            && !self.policy.leads_to_grant(&self.principal, &resolved)
         {
             return Err(self.denied(FsAccess::Read, path));
         }

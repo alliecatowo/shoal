@@ -2,6 +2,7 @@
 //! capabilities, and typed invocation.
 
 use super::*;
+use crate::value::methods::sink_error;
 use crate::wasm::{CapabilityError, CapabilityProvider, PluginError, PluginValue};
 use std::io::Read as _;
 
@@ -323,17 +324,15 @@ impl Evaluator {
             match redirect.kind {
                 RedirectKind::Out => {
                     let undo = self.redirect_undo_pre(&target);
-                    self.host
-                        .fs
+                    self.write_fs()
                         .write(&target, &bytes)
-                        .map_err(|error| ErrorVal::new("io_error", error.to_string()))?;
+                        .map_err(|error| sink_error(&target, error))?;
                     self.overwrite_undo_post(undo);
                 }
                 RedirectKind::Append => self
-                    .host
-                    .fs
+                    .write_fs()
                     .append(&target, &bytes)
-                    .map_err(|error| ErrorVal::new("io_error", error.to_string()))?,
+                    .map_err(|error| sink_error(&target, error))?,
                 RedirectKind::In => unreachable!("input redirects rejected above"),
             }
         }

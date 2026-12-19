@@ -483,15 +483,26 @@ grant covers it or the path is a directory on the way to one. `rm` needs `fs.del
 it removes, and may inspect the central trash and the trash directory beside each such entry without
 a grant.
 
+Under the same conditions, the guard also covers the other in-process accesses:
+
+- Output redirects and `.save`/`.append` are written through it when `fs` grants are restricted. A
+  builtin, process or extension command's redirect target is also checked before the command runs.
+  The overwrite snapshot kept for `undo` needs only `fs.write`.
+- When `fs.read` does not include `/**`: path methods (`.read`, `.lines`, `.size`, `.exists`, ...)
+  raise `leash_denied` rather than answering "no"; `< file` is opened by shoal and handed to the
+  child as a descriptor; `source`, script and module loading, `tail` and `watch` read through the
+  guard.
+- A glob expansion is refused when a match is neither granted itself nor listed from a readable
+  directory. The expansion has walked the tree by then; only the result is withheld.
+
 Not covered:
 
-- Redirects; path methods such as `.read`/`.write`;
-  stream sources; module and script loading; and glob expansion, which lists names before any
-  builtin runs. These still rely on the planning-time check.
 - Hard links: a granted name for an outside file is indistinguishable from the file itself.
 - A grant's own concrete root replaced by a symlink, since grants are resolved when matched.
 - A directory moved elsewhere after it was opened, including a subtree a `mv` carries: grants are
   not evaluated for each entry inside it.
+- What an external process opens by itself, which is the OS sandbox's job.
+- The `reef` builtins' manifest and lockfile access, and `cd`/`j` directory checks.
 - Recursive deletion under `rm` runs on the entry after it has moved into quarantine, and relies on
   the quarantine directory being private.
 - Hosts that install no policy, and surfaces that run without planning, have no planning-time layer.

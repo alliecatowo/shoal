@@ -330,6 +330,7 @@ pub(crate) fn run_pty(mut spec: ExecSpec, cancel: &CancelToken) -> io::Result<Ex
     // Open a File stdin source before spawning so errors surface early.
     let stdin_file = match &stdin {
         StdinSpec::File(p) => Some(File::open(p)?),
+        StdinSpec::Opened(file) => Some(file.try_clone()?),
         _ => None,
     };
 
@@ -371,9 +372,9 @@ pub(crate) fn run_pty(mut spec: ExecSpec, cancel: &CancelToken) -> io::Result<Ex
     let forward_tty = stdin_is_tty && matches!(stdin, StdinSpec::Inherit);
     let pending_feed = match stdin {
         StdinSpec::Bytes(bytes) => Some(Feed::Bytes(bytes)),
-        StdinSpec::File(_) => Some(Feed::File(
-            stdin_file.expect("opened above for StdinSpec::File"),
-        )),
+        StdinSpec::File(_) | StdinSpec::Opened(_) => {
+            Some(Feed::File(stdin_file.expect("opened above for file stdin")))
+        }
         StdinSpec::Stream(_) => unreachable!("stream stdin rejected before PTY spawn"),
         StdinSpec::Null | StdinSpec::Inherit => None,
     };
