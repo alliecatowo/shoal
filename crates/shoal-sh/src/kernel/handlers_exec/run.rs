@@ -193,7 +193,7 @@ impl Kernel {
         evaluator.set_source(params.src.clone());
         evaluator.begin_journal_execution(Some(entry_id));
         let evaluation = {
-            let mut tapped = TapScope::new(&mut evaluator, attachment.output_tap.clone());
+            let tapped = TapScope::new(&mut evaluator, attachment.output_tap.clone());
             eval_with_position(tapped.0, &ast, &params.position)
         };
         let evaluator_entry_id = evaluator.take_last_journal_entry();
