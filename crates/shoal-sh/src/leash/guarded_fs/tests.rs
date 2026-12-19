@@ -325,6 +325,7 @@ fn a_mid_glob_grant_leads_through_its_directories() {
         ("work/tmp/x", true),
         ("work/other", false),
         ("work/tmp/x/y", false),
+        ("work/tmp/x/y/z", false),
     ] {
         assert_eq!(
             policy.leads_to_grant("agent", &t.root.join(path)),
@@ -403,6 +404,28 @@ fn set_permissions_needs_no_access_under_the_current_mode() {
         let mode = fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o640, "from {before:o}");
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn the_proc_chmod_fallback_needs_no_open_and_follows_no_link() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let t = tree();
+    let file = t.root.join("work/ok");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let entry = at::Entry::pin(&file).unwrap();
+    entry
+        .chmod_pinned(&fs::Permissions::from_mode(0o640))
+        .unwrap();
+    let mode = fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+    symlink(&file, t.root.join("work/file")).unwrap();
+    let link = at::Entry::pin(&t.root.join("work/file")).unwrap();
+    assert!(
+        link.chmod_pinned(&fs::Permissions::from_mode(0o777))
+            .is_err()
+    );
 }
 
 /// A link swapped in at the final component is not followed.

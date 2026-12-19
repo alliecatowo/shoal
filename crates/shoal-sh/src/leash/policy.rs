@@ -926,7 +926,8 @@ fn expand_home(grant: &str) -> String {
     }
 }
 
-/// Whether the leading components of a grant match all of `directory`.
+/// Whether the leading components of a grant match all of `directory`. Errs
+/// toward yes past a `**`; this only decides which names may be resolved.
 fn pattern_reaches(grant: &str, directory: &Path) -> bool {
     let pattern = canonical_grant_pattern(&expand_home(grant));
     let mut segments = Path::new(&pattern).components();

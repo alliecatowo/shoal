@@ -132,14 +132,34 @@ impl Entry {
     pub(super) fn chmod(&self, permissions: &Permissions) -> io::Result<()> {
         let name = cstring(&self.name)?;
         // SAFETY: `name` is NUL-terminated and the fd is live.
-        check(unsafe {
+        let changed = check(unsafe {
             libc::fchmodat(
                 self.dir.as_raw_fd(),
                 name.as_ptr(),
                 (permissions.mode() & 0o7777) as libc::mode_t,
                 libc::AT_SYMLINK_NOFOLLOW,
             )
-        })
+        });
+        // Some C libraries and kernels do not implement the no-follow flag.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Err(error) = &changed
+            && matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::ENOSYS))
+        {
+            return self.chmod_pinned(permissions);
+        }
+        changed
+    }
+
+    /// Change the mode of exactly the object pinned by an `O_PATH` descriptor,
+    /// through `/proc`; without `/proc` this fails and nothing changes.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(super) fn chmod_pinned(&self, permissions: &Permissions) -> io::Result<()> {
+        let pinned = self.open(libc::O_PATH)?;
+        if pinned.metadata()?.file_type().is_symlink() {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        let path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+        std::fs::set_permissions(path, permissions.clone())
     }
 
     pub(super) fn open(&self, flags: libc::c_int) -> io::Result<File> {
