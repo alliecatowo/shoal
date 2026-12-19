@@ -1,6 +1,7 @@
 use super::Evaluator;
 use crate::ast::{CmdArg, CmdCall};
 use crate::exec::CancelToken;
+use crate::leash::guarded_fs::{GuardedFs, LeashDenied};
 use crate::value::{ErrorVal, Fs, Record, VResult, Value};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -57,9 +58,20 @@ pub(super) fn run(ev: &mut Evaluator, call: &CmdCall) -> VResult<Value> {
             .map_err(|e| e.or_span(call.span))?;
     }
     let fs = ev.host.fs.clone();
+    // A restricted principal's reads are re-checked as they happen: the plan
+    // was judged against the tree as it stood before the program ran.
+    let guard = ev
+        .session
+        .leash
+        .as_ref()
+        .filter(|(policy, principal)| {
+            matches!(call.head.as_str(), "ls" | "cat" | "stat" | "head")
+                && !policy.fs_unrestricted(principal)
+        })
+        .map(|(policy, principal)| GuardedFs::new(policy, principal));
     dispatch(
         &call.head,
-        fs.as_ref(),
+        guard.as_ref().map_or(fs.as_ref(), |g| g as &dyn Fs),
         &ev.exec.shell.cwd,
         &ev.exec.shell.process_env,
         args,
@@ -168,7 +180,12 @@ fn admitted_path_output(paths: &[PathBuf]) -> VResult<OutputValues> {
     Ok(output)
 }
 fn ioerr(op: &str, p: &Path, e: std::io::Error) -> ErrorVal {
-    ErrorVal::new("custom", format!("{op} {}: {e}", p.display()))
+    let code = if e.get_ref().is_some_and(|inner| inner.is::<LeashDenied>()) {
+        "leash_denied"
+    } else {
+        "custom"
+    };
+    ErrorVal::new(code, format!("{op} {}: {e}", p.display()))
 }
 
 fn metadata_record(fs: &dyn Fs, p: PathBuf) -> VResult<Record> {

@@ -21,6 +21,8 @@ pub use policy::{
     POLICY_MAX_GRANT_BYTES, POLICY_MAX_GRANTS_PER_KIND, POLICY_MAX_NESTING, POLICY_MAX_PRINCIPALS,
     Policy, PolicyLoadError, PolicyParseError, PrincipalPolicy, Verdict,
 };
+pub(crate) use policy::{FsAccess, resolve_physical};
+pub(crate) mod guarded_fs;
 pub use seatbelt::{seatbelt_profile, seatbelt_profile_with_net};
 
 #[cfg(test)]

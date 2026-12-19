@@ -270,6 +270,33 @@ impl Policy {
         }
     }
 
+    /// Whether `principal`'s filesystem grants confine nothing, so there is
+    /// nothing to re-check while a builtin runs. An unknown principal or a
+    /// quarantined policy is restricted (fail closed).
+    pub(crate) fn fs_unrestricted(&self, principal: &str) -> bool {
+        !self.fail_closed
+            && self
+                .principal(principal)
+                .is_some_and(PrincipalPolicy::is_fs_unrestricted)
+    }
+
+    /// Match an already physically resolved path against a grant dimension,
+    /// without consulting the filesystem about `path` again: the caller opens
+    /// exactly this path refusing symlinks, so judging anything else (a fresh
+    /// resolution of a component swapped meanwhile) would be the wrong check.
+    pub(crate) fn allows_resolved(&self, principal: &str, access: FsAccess, path: &Path) -> bool {
+        if self.fail_closed {
+            return false;
+        }
+        let Some(p) = self.principal(principal) else {
+            return false;
+        };
+        let grants = match access {
+            FsAccess::Read => &p.fs_read,
+        };
+        grants.iter().any(|g| pattern_matches(g, path))
+    }
+
     /// Denial dominates approval, which dominates allow. `auto_apply` controls
     /// whether an otherwise granted plan may proceed unattended.
     pub fn evaluate_plan(&self, principal: &str, plan: &Plan) -> Verdict {
@@ -853,7 +880,18 @@ fn paths_verdict(paths: &[PathBuf], grants: &[String]) -> Verdict {
     )
 }
 
+/// One filesystem grant dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FsAccess {
+    Read,
+}
+
 fn path_grant(grant: &str, path: &Path) -> bool {
+    resolve_physical(path).is_some_and(|target| pattern_matches(grant, &target))
+}
+
+/// Match a physically resolved `target` against one grant.
+fn pattern_matches(grant: &str, target: &Path) -> bool {
     let expanded = if let Some(rest) = grant.strip_prefix("~/") {
         std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -864,9 +902,6 @@ fn path_grant(grant: &str, path: &Path) -> bool {
     } else {
         grant.to_owned()
     };
-    let Some(target) = resolve_physical(path) else {
-        return false;
-    };
     let pattern = canonical_grant_pattern(&expanded);
     // `*`/`?` must not cross `/` (`work/*.txt` is not `work/sub/deep.txt`);
     // `**` as a whole component still recurses.
@@ -875,7 +910,7 @@ fn path_grant(grant: &str, path: &Path) -> bool {
         require_literal_separator: true,
         require_literal_leading_dot: false,
     };
-    Pattern::new(&pattern).is_ok_and(|p| p.matches_path_with(&target, opts))
+    Pattern::new(&pattern).is_ok_and(|p| p.matches_path_with(target, opts))
 }
 
 /// Canonicalize the longest existing ancestor of `path` (resolving symlinks)
@@ -910,7 +945,7 @@ const MAX_SYMLINK_HOPS: usize = 40;
 /// would judge `work/link/../x` as `work/x` while the open lands beside
 /// wherever `link` points. `None` on a symlink loop or an unreadable
 /// component, so callers deny.
-fn resolve_physical(path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_physical(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     let mut pending: Vec<PathBuf> = reversed_components(path);
     let mut hops = 0;
