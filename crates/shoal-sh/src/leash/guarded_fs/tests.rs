@@ -122,3 +122,29 @@ fn pinned_open_refuses_a_link_in_any_component() {
     let dir = at::Entry::pin(&t.root.join("work/dir")).unwrap();
     assert!(dir.read_dir(|_| Ok(true)).is_err());
 }
+
+#[test]
+fn a_writerless_fifo_is_refused_instead_of_blocking() {
+    let t = tree();
+    let fifo =
+        std::ffi::CString::new(t.root.join("work/fifo").as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `fifo` is a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    assert!(run(&t, "cat fifo").is_err());
+    assert!(run(&t, "head fifo").is_err());
+}
+
+#[test]
+fn read_guard_follows_read_grants_and_needs_absolute_paths() {
+    let t = tree();
+    let policy =
+        Policy::from_toml("[principal.agent.fs]\nread=['/**']\nwrite=[]\ndelete=[]\n").unwrap();
+    assert!(policy.fs_read_unrestricted("agent"));
+    assert!(!policy.fs_read_unrestricted("stranger"));
+    assert!(
+        GuardedFs::new(&policy, "agent")
+            .symlink_metadata(Path::new("ok"))
+            .is_err()
+    );
+    drop(t);
+}

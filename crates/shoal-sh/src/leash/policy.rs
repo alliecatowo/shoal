@@ -270,14 +270,13 @@ impl Policy {
         }
     }
 
-    /// Whether `principal`'s filesystem grants confine nothing, so there is
-    /// nothing to re-check while a builtin runs. An unknown principal or a
-    /// quarantined policy is restricted (fail closed).
-    pub(crate) fn fs_unrestricted(&self, principal: &str) -> bool {
+    /// True when the principal may read the whole filesystem, so a read needs
+    /// no point-of-access check whatever its write and delete grants are.
+    pub(crate) fn fs_read_unrestricted(&self, principal: &str) -> bool {
         !self.fail_closed
             && self
                 .principal(principal)
-                .is_some_and(PrincipalPolicy::is_fs_unrestricted)
+                .is_some_and(|p| grants_include_root(&p.fs_read))
     }
 
     /// Match an already physically resolved path against a grant dimension,
@@ -1074,161 +1073,6 @@ fn host_grant(grant: &str, host: &str, port: u16) -> bool {
 }
 
 #[cfg(test)]
-mod input_tests {
-    use super::*;
-
-    #[test]
-    fn sparse_oversized_and_non_utf8_policy_files_fail_typed() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("leash.toml");
-        let file = fs::File::create(&path).unwrap();
-        file.set_len((POLICY_MAX_BYTES + 1) as u64).unwrap();
-        assert!(matches!(
-            Policy::load(&path),
-            Err(PolicyLoadError::TooLarge { path: ref found, .. }) if found == &path
-        ));
-
-        fs::write(&path, [0xff]).unwrap();
-        assert!(matches!(
-            Policy::load(&path),
-            Err(PolicyLoadError::Utf8 { path: ref found }) if found == &path
-        ));
-        assert!(matches!(
-            Policy::load(directory.path()),
-            Err(PolicyLoadError::NotFile { .. })
-        ));
-    }
-
-    #[test]
-    fn deep_wide_duplicate_and_unknown_policy_shapes_fail_closed() {
-        let deep = format!(
-            "[principal.agent]\nnet_connect = {}\"x:1\"{}\n",
-            "[".repeat(POLICY_MAX_NESTING + 1),
-            "]".repeat(POLICY_MAX_NESTING + 1)
-        );
-        assert!(Policy::from_toml(&deep).is_err());
-
-        let wide = (0..=POLICY_MAX_PRINCIPALS)
-            .map(|index| format!("[principal.p{index}]\ntime=true\n"))
-            .collect::<String>();
-        assert!(Policy::from_toml(&wide).is_err());
-
-        let grants = std::iter::repeat_n("\"x\"", POLICY_MAX_GRANTS_PER_KIND + 1)
-            .collect::<Vec<_>>()
-            .join(",");
-        assert!(Policy::from_toml(&format!("[principal.agent]\nenv_read=[{grants}]\n")).is_err());
-
-        assert!(Policy::from_toml("[principal.agent]\ntime=true\ntime=false\n").is_err());
-        assert!(Policy::from_toml("[principal.agent]\ntiem=true\n").is_err());
-        assert!(Policy::from_toml("[mystery]\nallow=true\n").is_err());
-    }
-
-    #[test]
-    fn oversized_grant_string_is_rejected() {
-        let source = format!(
-            "[principal.agent]\nenv_read=[\"{}\"]\n",
-            "x".repeat(POLICY_MAX_GRANT_BYTES + 1)
-        );
-        assert!(Policy::from_toml(&source).is_err());
-    }
-
-    #[test]
-    fn production_policy_loader_has_no_whole_file_read() {
-        let production = include_str!("policy.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        assert!(!production.contains("fs::read_to_string"));
-        assert!(production.contains("POLICY_MAX_BYTES + 1"));
-    }
-}
-
+mod input_tests;
 #[cfg(test)]
-mod semantics_tests {
-    use super::*;
-
-    fn allows(grant: &str, path: &Path) -> bool {
-        path_grant(grant, path)
-    }
-
-    #[test]
-    fn single_star_does_not_cross_path_separators() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        let g = format!("{}/work/*.txt", root.display());
-        assert!(allows(&g, &root.join("work/a.txt")));
-        assert!(!allows(&g, &root.join("work/sub/deep.txt")));
-        let rec = format!("{}/work/**", root.display());
-        assert!(allows(&rec, &root.join("work/sub/deep.txt")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlink_out_of_a_grant_does_not_satisfy_it() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("work")).unwrap();
-        std::fs::create_dir_all(root.join("secret")).unwrap();
-        std::os::unix::fs::symlink(root.join("secret"), root.join("work/link")).unwrap();
-        let g = format!("{}/work/**", root.display());
-        assert!(allows(&g, &root.join("work/new.txt")));
-        assert!(!allows(&g, &root.join("work/link/key")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dot_dot_after_a_symlink_is_resolved_physically() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("work/sub")).unwrap();
-        std::fs::create_dir_all(root.join("outside/dir")).unwrap();
-        std::os::unix::fs::symlink(root.join("outside/dir"), root.join("work/link")).unwrap();
-        let g = format!("{}/work/**", root.display());
-        // The OS opens `outside/secret`, not `work/secret`.
-        assert!(!allows(&g, &root.join("work/link/../secret")));
-        assert!(!allows(&g, &root.join("work/sub/../link/../new")));
-        assert!(allows(&g, &root.join("work/sub/../ok.txt")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dangling_and_looping_symlinks_do_not_satisfy_a_grant() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("work")).unwrap();
-        std::os::unix::fs::symlink(root.join("not-yet"), root.join("work/abs")).unwrap();
-        std::os::unix::fs::symlink("../also-not-yet", root.join("work/rel")).unwrap();
-        std::os::unix::fs::symlink("loop", root.join("work/loop")).unwrap();
-        std::os::unix::fs::symlink("new.txt", root.join("work/inside")).unwrap();
-        let g = format!("{}/work/**", root.display());
-        assert!(!allows(&g, &root.join("work/abs")));
-        assert!(!allows(&g, &root.join("work/rel")));
-        assert!(!allows(&g, &root.join("work/loop")));
-        assert!(allows(&g, &root.join("work/inside")));
-    }
-
-    #[test]
-    fn mid_path_wildcards_narrow_os_roots() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        for n in ["b1/c", "b2/c", "other/c"] {
-            std::fs::create_dir_all(root.join(n)).unwrap();
-        }
-        let roots = grant_roots(&[format!("{}/b*/c", root.display())]);
-        assert_eq!(roots, vec![root.join("b1/c"), root.join("b2/c")]);
-        // a trailing wildcard still lowers to its directory
-        let roots = grant_roots(&[format!("{}/b1/*.txt", root.display())]);
-        assert_eq!(roots, vec![root.join("b1")]);
-    }
-
-    #[test]
-    fn proc_spawn_pin_compares_resolved_paths_not_basename() {
-        assert!(spawn_pin_matches("true", "", "true"));
-        assert!(spawn_pin_matches("true", "", "/usr/bin/true"));
-        assert!(!spawn_pin_matches("true", "", "/home/agent/work/true"));
-        assert!(!spawn_pin_matches("true", "", "./true"));
-        assert!(spawn_pin_matches("/opt/tool/run", "", "/opt/tool/run"));
-        assert!(!spawn_pin_matches("/opt/tool/run", "", "/tmp/run"));
-        assert!(spawn_pin_matches("abc123", "abc123", "/anywhere/x"));
-    }
-}
+mod semantics_tests;

@@ -159,7 +159,7 @@ fn clear_errno() {
         *libc::__errno_location() = 0;
     }
     // SAFETY: as above.
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
     unsafe {
         *libc::__error() = 0;
     }

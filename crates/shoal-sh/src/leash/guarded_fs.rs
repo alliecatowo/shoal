@@ -13,7 +13,7 @@ use crate::leash::{FsAccess, Policy, resolve_physical};
 use crate::value::{Fs, ReadSeek};
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 /// The error payload of a refused access, so callers can tell a leash denial
@@ -71,6 +71,11 @@ impl<'a> GuardedFs<'a> {
     /// Resolve the parents of `path` but not its final entry. A trailing
     /// slash, `.` or `..` makes the OS follow, so it is followed here too.
     fn entry_path(path: &Path) -> Option<PathBuf> {
+        // A relative path would be judged against the process cwd, and a bare
+        // name would have its final link followed.
+        if !path.is_absolute() {
+            return None;
+        }
         let bytes = path.as_os_str().as_encoded_bytes();
         match (path.parent(), path.file_name()) {
             (Some(parent), Some(name)) if !bytes.ends_with(b"/") && !bytes.ends_with(b"/.") => {
@@ -101,7 +106,20 @@ impl Fs for GuardedFs<'_> {
     }
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
         let resolved = self.follow(FsAccess::Read, path)?;
-        Ok(Box::new(at::Entry::pin(&resolved)?.open(libc::O_RDONLY)?))
+        // Opening a FIFO with no writer blocks in the kernel, out of reach of
+        // cancellation: open non-blocking, then refuse it.
+        let file = at::Entry::pin(&resolved)?.open(libc::O_RDONLY | libc::O_NONBLOCK)?;
+        let kind = file.metadata()?.file_type();
+        if kind.is_fifo() || kind.is_socket() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is a FIFO or socket, not a readable file",
+                    resolved.display()
+                ),
+            ));
+        }
+        Ok(Box::new(file))
     }
     fn metadata(&self, path: &Path) -> io::Result<fs::Metadata> {
         let resolved = self.follow(FsAccess::Read, path)?;
