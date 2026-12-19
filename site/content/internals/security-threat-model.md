@@ -489,7 +489,6 @@ Not covered:
   not evaluated for each entry inside it.
 - Recursive deletion under `rm` runs on the entry after it has moved into quarantine, and relies on
   the quarantine directory being private.
-- `canonicalize` still tells whether a path that no link redirects exists.
 - Hosts that install no policy, and surfaces that run without planning, have no planning-time layer.
 
 ## In-process effects are not OS-sandboxed

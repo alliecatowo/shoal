@@ -304,6 +304,34 @@ fn canonicalize_does_not_reveal_an_ungranted_link_target() {
             .kind(),
         io::ErrorKind::NotFound
     );
+    // Nor whether anything exists where no grant leads.
+    for name in ["outside/secret", "outside/missing"] {
+        let error = guard.canonicalize(&t.root.join(name)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{name}");
+    }
+}
+
+#[test]
+fn a_mid_glob_grant_leads_through_its_directories() {
+    let t = tree();
+    let policy = Policy::from_toml(&format!(
+        "[principal.agent.fs]\ndelete=['{}/*/tmp/*']\n",
+        t.root.display()
+    ))
+    .unwrap();
+    for (path, expected) in [
+        ("work", true),
+        ("work/tmp", true),
+        ("work/tmp/x", true),
+        ("work/other", false),
+        ("work/tmp/x/y", false),
+    ] {
+        assert_eq!(
+            policy.leads_to_grant("agent", &t.root.join(path)),
+            expected,
+            "{path}"
+        );
+    }
 }
 
 /// Copying to a new name canonicalizes the grant's own root, which a `/**`
@@ -321,6 +349,8 @@ fn copy_to_a_new_name_works_with_only_a_subtree_grant() {
 
 #[test]
 fn rm_metadata_needs_a_grant_outside_its_own_trash() {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
     let t = tree();
     let policy = policy(&t);
     let guard = GuardedFs::new(&policy, "agent", Purpose::Remove)
@@ -333,9 +363,29 @@ fn rm_metadata_needs_a_grant_outside_its_own_trash() {
     ] {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     }
+    for escape in ["trash/../outside/secret", "trash/link/secret"] {
+        fs::create_dir_all(t.root.join("trash")).unwrap();
+        let _ = symlink(&outside, t.root.join("trash/link"));
+        let error = guard.symlink_metadata(&t.root.join(escape)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{escape}");
+    }
+    // A look-alike that is a link, or open to others, is not shoal's trash.
+    let fake = t.root.join("work/sub/.shoal-trash-test");
+    symlink(&outside, &fake).unwrap();
+    assert!(guard.read_dir_prefix(&fake, 8).is_err());
+    assert!(guard.symlink_metadata(&fake.join("secret")).is_err());
+    let open = outside.join(".shoal-trash-test");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(guard.read_dir_prefix(&open, 8).is_err());
+    fs::remove_dir(&open).unwrap();
     for trash in ["trash", "outside/.shoal-trash-test"] {
         let session = t.root.join(trash).join("session");
-        fs::create_dir_all(&session).unwrap();
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&session)
+            .unwrap();
         guard.symlink_metadata(&session).unwrap();
         guard.read_dir_prefix(&t.root.join(trash), 8).unwrap();
     }

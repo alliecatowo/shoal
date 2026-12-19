@@ -126,8 +126,8 @@ impl Entry {
         })
     }
 
-    /// Set the entry's mode without opening it, so the current mode need not
-    /// allow that. A symlink swapped in is never followed.
+    /// Set the entry's mode without opening it, for when the current mode
+    /// allows no open. A symlink swapped in is never followed.
     #[allow(clippy::unnecessary_cast)]
     pub(super) fn chmod(&self, permissions: &Permissions) -> io::Result<()> {
         let name = cstring(&self.name)?;

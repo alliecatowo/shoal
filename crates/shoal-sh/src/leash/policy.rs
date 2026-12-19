@@ -288,17 +288,15 @@ impl Policy {
                 .is_some_and(|p| grants_include_root(&p.fs_read))
     }
 
-    /// Whether `resolved` is the concrete root of one of `principal`'s grants
-    /// or a directory above it. Naming such a directory reveals nothing the
-    /// policy does not already say.
+    /// Whether `resolved` matches one of `principal`'s grants, or is a
+    /// directory on the way to something a grant could match.
     pub(crate) fn leads_to_grant(&self, principal: &str, resolved: &Path) -> bool {
         !self.fail_closed
             && self.principal(principal).is_some_and(|p| {
                 [&p.fs_read, &p.fs_write, &p.fs_delete]
                     .into_iter()
                     .flatten()
-                    .filter_map(|grant| grant_root(grant))
-                    .any(|root| resolve_existing_prefix(&root).starts_with(resolved))
+                    .any(|grant| pattern_reaches(grant, resolved))
             })
     }
 
@@ -916,19 +914,41 @@ fn path_grant(grant: &str, path: &Path) -> bool {
     resolve_physical(path).is_some_and(|target| pattern_matches(grant, &target))
 }
 
-/// Match a physically resolved `target` against one grant.
-fn pattern_matches(grant: &str, target: &Path) -> bool {
-    let expanded = if let Some(rest) = grant.strip_prefix("~/") {
-        std::env::var_os("HOME")
+fn expand_home(grant: &str) -> String {
+    match grant.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default()
             .join(rest)
             .to_string_lossy()
-            .into_owned()
-    } else {
-        grant.to_owned()
-    };
-    let pattern = canonical_grant_pattern(&expanded);
+            .into_owned(),
+        None => grant.to_owned(),
+    }
+}
+
+/// Whether the leading components of a grant match all of `directory`.
+fn pattern_reaches(grant: &str, directory: &Path) -> bool {
+    let pattern = canonical_grant_pattern(&expand_home(grant));
+    let mut segments = Path::new(&pattern).components();
+    for component in directory.components() {
+        let Some(segment) = segments.next() else {
+            return false;
+        };
+        let segment = segment.as_os_str().to_string_lossy();
+        if segment == "**" {
+            return true;
+        }
+        let name = component.as_os_str().to_string_lossy();
+        if !Pattern::new(&segment).is_ok_and(|p| p.matches(&name)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Match a physically resolved `target` against one grant.
+fn pattern_matches(grant: &str, target: &Path) -> bool {
+    let pattern = canonical_grant_pattern(&expand_home(grant));
     // `*`/`?` must not cross `/` (`work/*.txt` is not `work/sub/deep.txt`);
     // `**` as a whole component still recurses.
     let opts = glob::MatchOptions {
