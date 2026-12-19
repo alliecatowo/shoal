@@ -50,18 +50,29 @@ pub(crate) fn rename_if_unchanged(
     let (to_parent, to_name) = split_entry(to)?;
     let from_dir = DirFd::open(from_parent)?;
     let to_dir = DirFd::open(to_parent)?;
+    rename_at_if_unchanged((from_dir.0, from_name), (to_dir.0, to_name), expected, to)
+}
+
+/// [`rename_if_unchanged`] with both parents already pinned by the caller.
+/// `to` only names the destination in a failed-rollback message.
+pub(crate) fn rename_at_if_unchanged(
+    (from_dir, from_name): (RawFd, &OsStr),
+    (to_dir, to_name): (RawFd, &OsStr),
+    expected: &FsEntryIdentity,
+    to: &Path,
+) -> io::Result<()> {
     let from_name = cstring(from_name)?;
     let to_name = cstring(to_name)?;
 
-    rename_noreplace(from_dir.0, &from_name, to_dir.0, &to_name)?;
-    match identity_at(to_dir.0, &to_name) {
+    rename_noreplace(from_dir, &from_name, to_dir, &to_name)?;
+    match identity_at(to_dir, &to_name) {
         Ok(found) if expected.matches_stat(&found) => Ok(()),
         result => {
             let detail = match result {
                 Ok(_) => "directory entry identity changed after preflight".to_string(),
                 Err(error) => format!("cannot verify moved directory entry: {error}"),
             };
-            match rename_noreplace(to_dir.0, &to_name, from_dir.0, &from_name) {
+            match rename_noreplace(to_dir, &to_name, from_dir, &from_name) {
                 Ok(()) => Err(io::Error::new(io::ErrorKind::InvalidData, detail)),
                 Err(rollback) => Err(io::Error::new(
                     io::ErrorKind::InvalidData,

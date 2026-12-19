@@ -468,22 +468,28 @@ the outer concurrent/script invocation, while session/principal attribution is c
 
 ## Execution-time checks
 
-Under a principal whose `fs.read` grants do not include `/**`, `ls`, `cat`, `head` and `stat` use a
-guarded `Fs` port in place of the real-filesystem adapter (an injected adapter mediates its own
-accesses). Each access resolves the path physically, matches `fs.read` against that resolved
-path, then opens it one component at a time with `O_NOFOLLOW`. A link created or swapped after
+Under a principal with restricted grants, the filesystem builtins (`ls`, `cat`, `head`, `stat`,
+`mkdir`, `touch`, `ln`, `cp`, `mv`, `rm`) use a guarded `Fs` port in place of the real-filesystem
+adapter (an injected adapter mediates its own accesses); the four read builtins are guarded only when
+`fs.read` does not include `/**`. Each access resolves the path physically, matches the grant it
+needs against that resolved path, then opens or mutates it relative to a parent directory walked one
+component at a time with `O_NOFOLLOW`. A link created or swapped after
 planning is therefore judged by its target, and one swapped between the check and the open makes the
 open fail. Refusals carry the `leash_denied` error code. Listing a readable directory also permits
 reading its entries' own metadata.
 
 Not covered:
 
-- `mkdir`, `touch`, `ln`, `cp`, `mv` and `rm`; redirects; path methods such as `.read`/`.write`;
+- Redirects; path methods such as `.read`/`.write`;
   stream sources; module and script loading; and glob expansion, which lists names before any
   builtin runs. These still rely on the planning-time check.
 - Hard links: a granted name for an outside file is indistinguishable from the file itself.
 - A grant's own concrete root replaced by a symlink, since grants are resolved when matched.
-- A directory moved elsewhere after it was opened.
+- A directory moved elsewhere after it was opened, including a subtree a `mv` carries: grants are
+  not evaluated for each entry inside it.
+- Recursive deletion under `rm` runs on the entry after it has moved into quarantine, and relies on
+  the quarantine directory being private.
+- `mkdir -p` requires the grant on the directory asked for, not on each ancestor it creates.
 - Hosts that install no policy, and surfaces that run without planning, have no planning-time layer.
 
 ## In-process effects are not OS-sandboxed

@@ -2,7 +2,9 @@ use super::Evaluator;
 use crate::ast::{CmdArg, CmdCall};
 use crate::exec::CancelToken;
 #[cfg(unix)]
-use crate::leash::guarded_fs::{GuardedFs, LeashDenied};
+use crate::leash::FsAccess;
+#[cfg(unix)]
+use crate::leash::guarded_fs::{GuardedFs, LeashDenied, Purpose};
 use crate::value::{ErrorVal, Fs, Record, VResult, Value};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -59,19 +61,40 @@ pub(super) fn run(ev: &mut Evaluator, call: &CmdCall) -> VResult<Value> {
             .map_err(|e| e.or_span(call.span))?;
     }
     let fs = ev.host.fs.clone();
-    // A restricted principal's reads are re-checked as they happen: the plan
-    // was judged against the tree as it stood before the program ran.
+    // A restricted principal's accesses are re-checked as they happen: the
+    // plan was judged against the tree as it stood before the program ran.
+    #[cfg(unix)]
+    let purpose = match call.head.as_str() {
+        "ls" | "cat" | "stat" | "head" => Some(Purpose::Read),
+        "mkdir" | "touch" | "ln" | "cp" | "mv" => Some(Purpose::Mutate),
+        "rm" => Some(Purpose::Remove),
+        _ => None,
+    };
     #[cfg(unix)]
     let guard = ev
         .session
         .leash
         .as_ref()
-        .filter(|(policy, principal)| {
-            matches!(call.head.as_str(), "ls" | "cat" | "stat" | "head")
-                && !policy.fs_read_unrestricted(principal)
-                && fs.is_real_filesystem()
+        .zip(purpose)
+        .filter(|((policy, principal), purpose)| {
+            let unrestricted = match purpose {
+                Purpose::Read => policy.fs_read_unrestricted(principal),
+                Purpose::Mutate | Purpose::Remove => policy.fs_unrestricted(principal),
+            };
+            !unrestricted && fs.is_real_filesystem()
         })
-        .map(|(policy, principal)| GuardedFs::new(policy, principal));
+        .map(|((policy, principal), purpose)| GuardedFs::new(policy, principal, purpose));
+    // `rm` is all-or-nothing: refuse before the first entry is moved.
+    #[cfg(unix)]
+    if let Some(guard) = &guard
+        && call.head == "rm"
+    {
+        for target in paths(&ev.exec.shell.cwd, args.clone())? {
+            guard
+                .entry(&[FsAccess::Delete], &target)
+                .map_err(|e| ioerr("remove", &target, e).or_span(call.span))?;
+        }
+    }
     #[cfg(unix)]
     let port = guard.as_ref().map_or(fs.as_ref(), |g| g as &dyn Fs);
     #[cfg(not(unix))]

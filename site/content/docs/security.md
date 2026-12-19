@@ -268,7 +268,7 @@ The plan layer matches normalized planned paths against full glob patterns. The 
 
 Only existing roots are installed. Nonexistent roots are dropped rather than causing sandbox setup to fail. This is fail-closed for access to that root, but it means a policy intended to permit creation under a path must have an existing concrete ancestor grant.
 
-Planned paths are resolved through symlinks before matching. Under a restricted principal, `ls`, `cat`, `head` and `stat` check again as they run and fail with `leash_denied`, so a link created after planning is refused. This also applies where a policy is installed without a planning step, including a principal the policy does not name. Other builtins, redirects and path methods are still checked only at planning time. The OS sandbox confines external children only.
+Planned paths are resolved through symlinks before matching. Under a restricted principal, the filesystem builtins (`ls`, `cat`, `head`, `stat`, `mkdir`, `touch`, `ln`, `cp`, `mv`, `rm`) check again as they run and fail with `leash_denied`, so a link created after planning is refused. This also applies where a policy is installed without a planning step, including a principal the policy does not name. Redirects and path methods are still checked only at planning time. The OS sandbox confines external children only.
 
 ### Network grant syntax
 
