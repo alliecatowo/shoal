@@ -396,7 +396,7 @@ External tool behavior remains host-specific even on supported OSes. A script th
 
 ## Compatibility policy
 
-All workspace packages are currently `0.1.0`. There is no promised stable language grammar, config schema, adapter schema, kernel RPC, MCP resource shape, journal schema, or CLI output compatibility across arbitrary preview commits.
+Shoal ships as one crate, `shoal-sh`, on a `0.x` version. There is no promised stable language grammar, config schema, adapter schema, kernel RPC, MCP resource shape, journal schema, or CLI output compatibility across arbitrary preview commits.
 
 Practical guidance:
 
