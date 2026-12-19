@@ -1147,3 +1147,23 @@ fn ln_plans_read_and_write_of_the_link_target() {
         );
     }
 }
+
+#[test]
+fn ln_glob_and_unexpected_arity_plan_the_real_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    std::fs::write(cwd.join("secret"), "s").unwrap();
+    for (src, target) in [
+        ("ln -s sec* sub/l", cwd.join("secret")),
+        ("ln -s /etc/passwd", PathBuf::from("/etc/passwd")),
+        ("ln -s a /etc/passwd dir", PathBuf::from("/etc/passwd")),
+    ] {
+        let effects = effects_at(cwd, src);
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::FsRead { paths } if paths.contains(&target))),
+            "{src}: target read not planned: {effects:?}"
+        );
+    }
+}

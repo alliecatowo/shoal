@@ -35,13 +35,11 @@ impl Evaluator {
             // the rest of this plan was derived before the link existed, so
             // the target needs the authority it could be used for.
             "ln" => {
-                let mut paths: Vec<PathBuf> = ps.iter().skip(1).cloned().collect();
-                let mut read = Vec::new();
-                if let Some(target) = self.plan_link_target(call, &ps)? {
-                    read.push(target.clone());
-                    paths.push(target);
-                }
-                vec![Effect::FsRead { paths: read }, Effect::FsWrite { paths }]
+                let (read, write) = self.plan_link_effects(call, &ps)?;
+                vec![
+                    Effect::FsRead { paths: read },
+                    Effect::FsWrite { paths: write },
+                ]
             }
             "cp" => {
                 if ps.len() < 2 {
@@ -110,11 +108,18 @@ impl Evaluator {
         Ok(bindings)
     }
 
-    /// The path `ln` will make reachable. A relative symlink target is
-    /// relative to the link's directory, not to the cwd.
-    fn plan_link_target(&self, call: &CmdCall, ps: &[PathBuf]) -> VResult<Option<PathBuf>> {
-        let (Some(cwd_target), Some(link)) = (ps.first(), ps.get(1)) else {
-            return Ok(None);
+    /// `ln`'s read and write paths: the link itself, plus the path it makes
+    /// reachable. A relative symlink target is relative to the link's
+    /// directory, not to the cwd.
+    fn plan_link_effects(
+        &self,
+        call: &CmdCall,
+        ps: &[PathBuf],
+    ) -> VResult<(Vec<PathBuf>, Vec<PathBuf>)> {
+        // The runtime takes exactly `target link`. Anything else is refused
+        // there, so require authority over every path named.
+        let [cwd_target, link] = ps else {
+            return Ok((ps.to_vec(), ps.to_vec()));
         };
         let symbolic = call.args.iter().any(|arg| match arg {
             CmdArg::FlagShort { chars, .. } => chars.contains('s'),
@@ -127,14 +132,16 @@ impl Evaluator {
                 CmdArg::FlagLong { .. } | CmdArg::FlagShort { .. } | CmdArg::DashDash { .. }
             )
         });
-        let Some(first) = first.filter(|_| symbolic) else {
-            return Ok(Some(cwd_target.clone()));
+        let target = match first {
+            // A glob expands to cwd-anchored paths, which `ps` already holds.
+            Some(arg) if symbolic && !matches!(arg, CmdArg::Glob { .. }) => {
+                let raw = self.resolve_path(&plan_text(arg)?);
+                link.parent()
+                    .map_or_else(|| raw.clone(), |dir| dir.join(&raw))
+            }
+            _ => cwd_target.clone(),
         };
-        let raw = self.resolve_path(&plan_text(first)?);
-        Ok(Some(match link.parent() {
-            Some(dir) => dir.join(raw),
-            None => raw,
-        }))
+        Ok((vec![target.clone()], vec![link.clone(), target]))
     }
 
     fn plan_paths(&self, arg: &CmdArg) -> VResult<Vec<PathBuf>> {

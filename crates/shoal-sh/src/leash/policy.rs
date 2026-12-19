@@ -908,7 +908,8 @@ const MAX_SYMLINK_HOPS: usize = 40;
 /// *before* a later `..` applies, and a dangling link resolves to its target
 /// (writing through it creates that target). Popping `..` lexically first
 /// would judge `work/link/../x` as `work/x` while the open lands beside
-/// wherever `link` points. `None` on a symlink loop, so callers deny.
+/// wherever `link` points. `None` on a symlink loop or an unreadable
+/// component, so callers deny.
 fn resolve_physical(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     let mut pending: Vec<PathBuf> = reversed_components(path);
@@ -933,7 +934,19 @@ fn resolve_physical(path: &Path) -> Option<PathBuf> {
                         }
                         pending.extend(reversed_components(&target));
                     }
-                    Err(_) => out = candidate,
+                    // Not a link, or nothing there yet. Any other failure
+                    // hides what the OS would walk, so no grant matches.
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::InvalidInput
+                                | io::ErrorKind::NotFound
+                                | io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        out = candidate
+                    }
+                    Err(_) => return None,
                 }
             }
         }
