@@ -56,6 +56,7 @@ use std::time::Duration;
 
 pub use bounded::{BoundedCommandOutput, run_bounded_command};
 pub use cancel::{CancelToken, ProcessControlSnapshot};
+pub(crate) use capture::incomplete_utf8_tail;
 pub use capture::{StreamingChild, spawn_capture};
 pub use capture_budget::{
     DEFAULT_CAPTURE_AGGREGATE_MEMORY_CAP, DEFAULT_CAPTURE_AGGREGATE_SPILL_CAP,

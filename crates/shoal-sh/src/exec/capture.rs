@@ -339,23 +339,49 @@ pub(crate) fn run_capture(
     Ok(res)
 }
 
+/// Reports one child stream to the tap. Stdout and stderr share the observer, so
+/// each holds back its own unfinished UTF-8 character rather than letting the
+/// other stream's bytes land in the middle of it.
 struct TapReader {
     inner: Box<dyn Read + Send>,
     tap: OutputTap,
+    pending: Vec<u8>,
 }
 
 impl Read for TapReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
-        if n > 0 {
-            (self.tap)(&buf[..n]);
+        self.pending.extend_from_slice(&buf[..n]);
+        let held = if n == 0 {
+            0
+        } else {
+            incomplete_utf8_tail(&self.pending)
+        };
+        let ready = self.pending.len() - held;
+        if ready > 0 {
+            (self.tap)(&self.pending[..ready]);
+            self.pending.drain(..ready);
         }
         Ok(n)
     }
 }
 
 fn tapped(inner: Box<dyn Read + Send>, tap: OutputTap) -> Box<dyn Read + Send> {
-    Box::new(TapReader { inner, tap })
+    Box::new(TapReader {
+        inner,
+        tap,
+        pending: Vec::new(),
+    })
+}
+
+/// Length of an unfinished multi-byte character at the end of `bytes`.
+pub(crate) fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
+    (1..=bytes.len().min(3))
+        .find(|&n| {
+            std::str::from_utf8(&bytes[bytes.len() - n..])
+                .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+        })
+        .unwrap_or(0)
 }
 
 /// Read `r` to EOF, buffering at most `cap` bytes. Reading continues past the

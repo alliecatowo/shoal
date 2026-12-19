@@ -1,7 +1,9 @@
 //! Bounded live view of a running task's external-command output.
 
+use crate::exec::incomplete_utf8_tail;
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Bytes retained per task; older bytes are dropped and reported as a gap.
 pub(crate) const TASK_OUTPUT_RETAINED: usize = 64 * 1024;
@@ -13,12 +15,16 @@ struct Ring {
     bytes: VecDeque<u8>,
     /// Stream offset of `bytes[0]`.
     start: u64,
-    /// A reader has looked since the last notification.
-    notified: bool,
+    /// When subscribers were last told, cleared by a read.
+    notified: Option<Instant>,
 }
 
 #[derive(Default)]
 pub(crate) struct TaskOutput(Mutex<Ring>);
+
+/// An unread announcement is repeated after this long, so a subscriber that
+/// attached late or missed it still learns there is output.
+const RENOTIFY_AFTER: Duration = Duration::from_secs(5);
 
 pub(crate) struct OutputPage {
     pub(crate) offset: u64,
@@ -29,24 +35,40 @@ pub(crate) struct OutputPage {
 
 impl TaskOutput {
     /// Append a chunk. Returns `true` when subscribers should be notified:
-    /// once, then not again until a reader has called [`TaskOutput::page`], so
-    /// a chatty child cannot flood the bounded event channel.
+    /// once, then not again until a reader has called [`TaskOutput::page`] or
+    /// [`RENOTIFY_AFTER`] passes, so a chatty child cannot flood the bounded
+    /// event channel.
     pub(crate) fn push(&self, chunk: &[u8]) -> bool {
         let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         ring.bytes.extend(chunk);
         let excess = ring.bytes.len().saturating_sub(TASK_OUTPUT_RETAINED);
         ring.bytes.drain(..excess);
         ring.start += excess as u64;
-        !std::mem::replace(&mut ring.notified, true)
+        let notify = ring
+            .notified
+            .is_none_or(|at| at.elapsed() >= RENOTIFY_AFTER);
+        if notify {
+            ring.notified = Some(Instant::now());
+        }
+        notify
     }
 
     /// Read from `offset` (clamped into the retained window). `finished` says
     /// no more bytes can arrive, so a trailing partial character is emitted.
     pub(crate) fn page(&self, offset: u64, finished: bool) -> OutputPage {
         let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        ring.notified = false;
+        ring.notified = None;
         let end = ring.start + ring.bytes.len() as u64;
-        let offset = offset.clamp(ring.start, end);
+        let mut offset = offset.clamp(ring.start, end);
+        // Dropping old bytes can leave the window starting inside a character.
+        if offset == ring.start && ring.start > 0 {
+            offset += ring
+                .bytes
+                .iter()
+                .take(3)
+                .take_while(|&&b| b & 0xC0 == 0x80)
+                .count() as u64;
+        }
         let skip = (offset - ring.start) as usize;
         let mut page: Vec<u8> = ring
             .bytes
@@ -56,10 +78,8 @@ impl TaskOutput {
             .copied()
             .collect();
         let more = offset + (page.len() as u64) < end;
-        if (more || !finished)
-            && let Some(partial) = incomplete_utf8_tail(&page)
-        {
-            page.truncate(page.len() - partial);
+        if more || !finished {
+            page.truncate(page.len() - incomplete_utf8_tail(&page));
         }
         OutputPage {
             offset,
@@ -68,14 +88,6 @@ impl TaskOutput {
             text: String::from_utf8_lossy(&page).into_owned(),
         }
     }
-}
-
-/// Length of an unfinished multi-byte character at the end of `bytes`.
-fn incomplete_utf8_tail(bytes: &[u8]) -> Option<usize> {
-    (1..=bytes.len().min(3)).find(|&n| {
-        std::str::from_utf8(&bytes[bytes.len() - n..])
-            .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
-    })
 }
 
 #[cfg(test)]
@@ -102,6 +114,16 @@ mod tests {
         assert_eq!(page.offset, 10);
         assert_eq!(page.text.len(), TASK_OUTPUT_PAGE);
         assert_eq!(page.end, (TASK_OUTPUT_RETAINED + 10) as u64);
+    }
+
+    #[test]
+    fn a_window_starting_inside_a_character_skips_to_the_next_one() {
+        let out = TaskOutput::default();
+        out.push("é".as_bytes());
+        out.push(&vec![b'x'; TASK_OUTPUT_RETAINED - 1]);
+        let page = out.page(0, true);
+        assert_eq!(page.offset, 2);
+        assert!(page.text.starts_with('x'));
     }
 
     #[test]

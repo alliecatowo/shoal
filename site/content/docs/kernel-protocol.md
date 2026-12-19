@@ -475,8 +475,12 @@ visible name has a different evaluator, task namespace, and quota account.
 most 8 KiB and each task retains its last 64 KiB; a returned `offset` greater than the requested one
 marks dropped bytes. Offsets are octets, `text` is UTF-8 (invalid bytes are replaced), and `eof`
 means the task has finished and nothing remains. The task's event channel announces `output` once,
-then again only after a read. Builtin output and PTY-mode commands are not included; the finished
-result remains authoritative.
+then again after a read, or after five seconds if unread and more arrives. Builtin output and PTY-mode
+commands are not included; the finished result remains authoritative.
+
+The view mirrors **every** capture-mode command the task runs, including output the script only binds
+to a variable or pipes onward. It is owner-scoped like `task.get` and lasts as long as the task record,
+so treat it as sensitive whenever such output is.
 
 `task.await {task,timeout_ms?}` waits 30 seconds by default and clamps any requested wait to 60
 seconds. Explicit zero is a nonblocking snapshot. The additive `timed_out`, `wait_ms`, and
