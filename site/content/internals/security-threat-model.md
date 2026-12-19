@@ -478,6 +478,11 @@ planning is therefore judged by its target, and one swapped between the check an
 open fail. Refusals carry the `leash_denied` error code. Listing a readable directory also permits
 reading its entries' own metadata.
 
+`mkdir -p` needs `fs.write` on every directory it would create. A path is canonicalized only when a
+grant covers it or the path is a directory on the way to one. `rm` needs `fs.delete` on each entry
+it removes, and may inspect the central trash and the trash directory beside each such entry without
+a grant.
+
 Not covered:
 
 - Redirects; path methods such as `.read`/`.write`;

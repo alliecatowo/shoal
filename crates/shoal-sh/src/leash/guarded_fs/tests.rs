@@ -458,3 +458,34 @@ fn chmod_does_not_follow_a_link() {
     let mode = fs::metadata(&secret).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+/// `rm` spends `fs.delete`; it must not need `fs.read` as well.
+#[test]
+fn rm_works_with_only_a_delete_grant() {
+    let t = tree();
+    let work = t.root.join("work");
+    fs::create_dir_all(work.join("dir/inner")).unwrap();
+    for name in ["a", "b", "literal"] {
+        fs::write(work.join(name), name).unwrap();
+    }
+    symlink(t.root.join("outside/secret"), work.join("link")).unwrap();
+    let subtree = format!("[principal.agent.fs]\ndelete=['{}/**']\n", work.display());
+    for src in [
+        "rm a",
+        "rm --permanent b",
+        "rm link",
+        "rm -r dir",
+        "rm -r --permanent sub",
+    ] {
+        run_with(&subtree, &work, src).unwrap_or_else(|error| panic!("{src}: {error:?}"));
+    }
+    let literal = format!(
+        "[principal.agent.fs]\ndelete=['{}/literal']\n",
+        work.display()
+    );
+    run_with(&literal, &work, "rm literal").unwrap();
+    for name in ["a", "b", "link", "dir", "sub", "literal"] {
+        assert!(fs::symlink_metadata(work.join(name)).is_err(), "{name}");
+    }
+    assert!(t.root.join("outside/secret").exists());
+}
