@@ -256,6 +256,7 @@ mod tests {
             can_approve: true,
             tty: false,
             cancel_epoch: None,
+            output_tap: None,
             bearer: None,
             security_epoch: ATTACH_SECURITY_EPOCH,
             connection_trust: ConnectionTrust::EmbeddedHuman,

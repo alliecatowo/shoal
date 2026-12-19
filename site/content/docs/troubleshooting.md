@@ -601,7 +601,9 @@ By design, `timeout_ms` limits synchronous waiting and returns a task if work co
 
 ### Task output is empty/record-shaped while running
 
-`shoal://task/N/out` returns the task record until `result_ref` exists. It is not incremental stdout. Subscribe/read task state, then fetch output after completion.
+`shoal://task/N/out` returns the task record until `result_ref` exists, with live external-command
+output under `output`; continue with `?offset=<next_offset>`. Builtin output appears only in the
+finished result.
 
 ### Cancel response arrived but process still appears alive
 

@@ -130,6 +130,9 @@ pub(crate) struct Attachment {
     /// installs it only after acquiring the session evaluator, so a later
     /// request cannot replace its cancellation handle while it is queued.
     pub(crate) cancel_epoch: Option<crate::exec::CancelToken>,
+    /// Request-local live output observer for a task, installed alongside
+    /// `cancel_epoch` for the same reason.
+    pub(crate) output_tap: Option<crate::exec::OutputTap>,
     /// Authenticated bearer metadata contains no secret but is sufficient to
     /// refresh revocation/expiry status against the token store before every
     /// subsequent request. Local attachment modes leave this empty.
@@ -590,6 +593,7 @@ impl Kernel {
             can_approve,
             tty,
             cancel_epoch: None,
+            output_tap: None,
             bearer,
             security_epoch: ATTACH_SECURITY_EPOCH,
             connection_trust,
@@ -750,6 +754,7 @@ mod poison_tests {
             can_approve: false,
             tty: false,
             cancel_epoch: None,
+            output_tap: None,
             bearer: None,
             security_epoch: ATTACH_SECURITY_EPOCH,
             connection_trust: ConnectionTrust::EmbeddedHuman,

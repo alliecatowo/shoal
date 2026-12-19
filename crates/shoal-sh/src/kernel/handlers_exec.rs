@@ -125,6 +125,7 @@ mod tests {
             can_approve: true,
             tty: false,
             cancel_epoch: None,
+            output_tap: None,
             bearer: None,
             security_epoch: ATTACH_SECURITY_EPOCH,
             connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -285,6 +286,7 @@ mod tests {
             cancel_requested: AtomicBool::new(false),
             deadline_ms: None,
             deadline_exceeded: AtomicBool::new(false),
+            output: Default::default(),
         });
         kernel.tasks.insert_checked(task.clone()).unwrap();
         kernel.tasks.poison_entries_for_test();
@@ -494,6 +496,7 @@ mod tests {
             can_approve: true,
             tty: false,
             cancel_epoch: None,
+            output_tap: None,
             bearer: None,
             security_epoch: ATTACH_SECURITY_EPOCH,
             connection_trust: ConnectionTrust::EmbeddedHuman,

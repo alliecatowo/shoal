@@ -3,6 +3,7 @@
 use super::*;
 
 mod deadline;
+mod output;
 use deadline::{EXEC_DEADLINE_MAX_MS, spawn_deadline_watchdog};
 
 impl Kernel {
@@ -47,6 +48,7 @@ impl Kernel {
         let kernel = self.clone();
         let mut task_attachment = attachment.clone();
         task_attachment.cancel_epoch = Some(cancel.clone());
+        task_attachment.output_tap = Some(self.task_output_tap(&task, task_id.to_string()));
         let task_attached = Some(task_attachment);
         let task_channel = format!("task.{task_id}");
         kernel.events.publish(
@@ -199,6 +201,7 @@ fn run_task_worker(
             data: None,
         }),
     });
+    task.output.close();
     let response_result_ref = response
         .result
         .as_ref()

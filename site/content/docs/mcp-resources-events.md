@@ -67,7 +67,7 @@ The facade advertises nine templates:
 | `shoal://out/{n}{?path,slice,format}` | Session transcript value. |
 | `shoal://val/{hash}` | Immutable content-addressed value. |
 | `shoal://task/{id}` | Task record. |
-| `shoal://task/{id}/out{?path,slice,format}` | Completed task's captured output. |
+| `shoal://task/{id}/out{?path,slice,format,offset}` | Task output, live or captured. |
 | `shoal://plan/{ref}` | Stored plan details. |
 | `shoal://session/{view}` | `cwd`, `env`, or `reef`. |
 | `shoal://pty/{id}` | Rendered PTY screen. |
@@ -212,9 +212,14 @@ shoal://task/9/out?format=render
 
 Once the task has `result_ref`, this resource resolves that transcript value and applies the same path, slice, format, and optional elision processing as `shoal://out/{n}`.
 
-While a task is still running—or if it failed before producing a captured value—the output URI returns the task record itself. It does not return an empty value that could be mistaken for completed empty output.
+While a task is still running—or if it failed before producing a captured value—the output URI returns the task record plus an `output` page. It does not return an empty value that could be mistaken for completed empty output.
 
-Task output is whole-result capture at completion. There is no incremental stdout cursor behind `/out`; subscribing to it announces state changes, not byte chunks.
+`?offset=N` pages the live output of external commands, running or finished:
+`{task,state,offset,next_offset,text,eof}`. Pass `next_offset` back to continue. Pages are at most
+8 KiB and the last 64 KiB is retained. `offset` cannot be combined with `path`, `slice`, `format` or
+`elide`; on a task with no result yet, those four are ignored. The page includes output the script captured into variables, not only what it returns. Builtin output,
+PTY-mode commands and `spawn` blocks are not live. Subscribing announces that something changed; it does not push
+bytes, so read after each update.
 
 ## Plans: `shoal://plan/{ref}`
 

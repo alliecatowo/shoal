@@ -133,7 +133,7 @@ The router is a direct method-to-handler table:
 | attachment/views | `session.attach`, `session.cwd`, `session.env`, `session.reef` |
 | language | `parse`, `exec`, `complete`, `explain` |
 | values/blobs | `value.get`, `blob.get` |
-| tasks | `task.list`, `task.get`, `task.await`, `task.cancel`, `task.suspend`, `task.resume` |
+| tasks | `task.list`, `task.get`, `task.output`, `task.await`, `task.cancel`, `task.suspend`, `task.resume` |
 | PTYs | `pty.open`, `pty.send`, `pty.read`, `pty.resize`, `pty.close`, `pty.list` |
 | plans/capability | `plan.get`, `plan.list`, `plan.apply`, `cap.request` |
 | journal | `journal.query` |

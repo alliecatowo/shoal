@@ -1,4 +1,5 @@
 use super::super::{Kernel, OwnerKey, Session, now_ns};
+use super::task_output::TaskOutput;
 use crate::proto::error_code::{INTERNAL_ERROR, UNKNOWN_TASK};
 use crate::proto::{Ref, RpcError, TaskControls, TaskRecord};
 use serde_json::{Value as Json, json};
@@ -19,6 +20,7 @@ pub(crate) struct TaskEntry {
     pub(crate) cancel_requested: AtomicBool,
     pub(crate) deadline_ms: Option<u64>,
     pub(crate) deadline_exceeded: AtomicBool,
+    pub(crate) output: Arc<TaskOutput>,
 }
 
 pub(crate) struct TaskInner {
@@ -58,6 +60,7 @@ impl TaskEntry {
             cancel_requested: AtomicBool::new(false),
             deadline_ms,
             deadline_exceeded: AtomicBool::new(false),
+            output: Arc::default(),
         }
     }
 

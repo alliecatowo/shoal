@@ -189,7 +189,7 @@ impl Evaluator {
         // `StdExec` is `shoal_sh::exec::run` verbatim, so this is byte-identical.
         let exec = self.host.exec.clone();
         let mut r = exec
-            .run(
+            .run_tapped(
                 ExecSpec {
                     argv,
                     cwd: self.exec.shell.cwd.clone(),
@@ -200,6 +200,7 @@ impl Evaluator {
                     spill,
                 },
                 &self.exec.control.cancel,
+                self.exec.control.output_tap.clone(),
             )
             .map_err(|e| {
                 let is_not_found = e.kind() == std::io::ErrorKind::NotFound;

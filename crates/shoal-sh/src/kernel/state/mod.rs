@@ -2,6 +2,8 @@ mod connections;
 mod plans;
 mod ptys;
 mod sessions;
+mod task_output;
+pub(crate) use task_output::Announce;
 mod tasks;
 
 pub(crate) use connections::{ConnectionPermit, ConnectionRegistry};

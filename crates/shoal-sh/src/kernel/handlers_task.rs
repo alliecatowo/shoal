@@ -136,6 +136,44 @@ impl Kernel {
         encode(task_record(&task)?)
     }
 
+    /// `task.output` (site/content/internals/kernel-protocol.md): one page of the
+    /// bounded live output of a task, readable while it runs.
+    pub(crate) fn handle_task_output(
+        self: &Arc<Self>,
+        params: Json,
+        attached: &mut Option<Attachment>,
+    ) -> Result<Json, RpcError> {
+        let attachment = attached.as_ref().ok_or_else(not_attached)?;
+        let session = &attachment.session;
+        self.reap_finished_tasks(&session.key.owner());
+        let p: TaskOutputParams = decode(params)?;
+        let task = self.task(&p.task)?;
+        if task.owner != session.key.owner() {
+            return Err(RpcError {
+                code: UNKNOWN_TASK,
+                message: "unknown task ref".into(),
+                data: None,
+            });
+        }
+        // Read the state first: once finished, no more bytes can arrive.
+        let (state, finished) = {
+            let inner = task.lock_inner()?;
+            (inner.state, inner.finished_ns.is_some())
+        };
+        // Headless clients get the same escape stripping as rendered values.
+        let page = task
+            .output
+            .page(p.offset.unwrap_or(0), finished, !attachment.tty);
+        encode(json!({
+            "task": p.task,
+            "state": state,
+            "offset": page.offset,
+            "next_offset": page.next_offset,
+            "text": page.text,
+            "eof": finished && page.next_offset == page.end,
+        }))
+    }
+
     pub(crate) fn handle_task_await(
         self: &Arc<Self>,
         params: Json,
@@ -748,6 +786,7 @@ mod task_poison_tests {
             cancel_requested: AtomicBool::new(false),
             deadline_ms: None,
             deadline_exceeded: AtomicBool::new(false),
+            output: Default::default(),
         });
         kernel.tasks.insert_checked(task.clone()).unwrap();
         assert_eq!(Arc::strong_count(&session), baseline + 1);
@@ -767,6 +806,7 @@ mod task_poison_tests {
             can_approve: false,
             tty: false,
             cancel_epoch: None,
+            output_tap: None,
             bearer: None,
             security_epoch: ATTACH_SECURITY_EPOCH,
             connection_trust: ConnectionTrust::EmbeddedHuman,

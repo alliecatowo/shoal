@@ -8,7 +8,7 @@
 //! *exact* calls the evaluator made inline before the ports existed, so they are
 //! byte-identical defaults.
 
-use crate::exec::{CancelToken, ExecResult, ExecSpec};
+use crate::exec::{CancelToken, ExecResult, ExecSpec, OutputTap};
 use crate::value::SecretPort;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,6 +24,17 @@ pub trait Exec: Send + Sync {
     /// Spawn a child per `spec`, honoring `cancel`, returning the captured
     /// result — a thin wrapper over [`shoal_sh::exec::run`].
     fn run(&self, spec: ExecSpec, cancel: &CancelToken) -> std::io::Result<ExecResult>;
+
+    /// [`Exec::run`] while reporting capture-mode output as it arrives. Ports
+    /// that cannot stream simply run without reporting.
+    fn run_tapped(
+        &self,
+        spec: ExecSpec,
+        cancel: &CancelToken,
+        _tap: Option<OutputTap>,
+    ) -> std::io::Result<ExecResult> {
+        self.run(spec, cancel)
+    }
 
     /// Run a hostile-input-safe short provider command. The default denies the
     /// capability so custom hosts cannot accidentally route provider hooks
@@ -49,6 +60,15 @@ pub struct StdExec;
 impl Exec for StdExec {
     fn run(&self, spec: ExecSpec, cancel: &CancelToken) -> std::io::Result<ExecResult> {
         crate::exec::run(spec, cancel)
+    }
+
+    fn run_tapped(
+        &self,
+        spec: ExecSpec,
+        cancel: &CancelToken,
+        tap: Option<OutputTap>,
+    ) -> std::io::Result<ExecResult> {
+        crate::exec::run_tapped(spec, cancel, tap)
     }
 
     fn run_bounded(

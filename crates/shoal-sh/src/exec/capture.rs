@@ -17,7 +17,9 @@ use crate::exec::capture_budget::{MemoryLease, SpillLease};
 use crate::exec::status::decode_wait_status;
 use crate::exec::watcher::spawn_cancel_watcher;
 use crate::exec::which::resolve_program;
-use crate::exec::{CaptureSpill, ExecMode, ExecResult, ExecSpec, SpillConfig, StdinSpec};
+use crate::exec::{
+    CaptureSpill, ExecMode, ExecResult, ExecSpec, OutputTap, SpillConfig, StdinSpec,
+};
 
 /// A capture-mode child spawned for streaming consumption (background tasks,
 /// `tail -f`, …). The caller drains [`StreamingChild::stdout`] /
@@ -281,13 +283,21 @@ pub fn spawn_capture(mut spec: ExecSpec, cancel: &CancelToken) -> io::Result<Str
 /// promise) and returned as [`ExecResult::stdout_spill`]; the resident stdout is
 /// then a bounded preview. With no spill requested, stdout behaves exactly as it
 /// did before (bounded + `truncated`).
-pub(crate) fn run_capture(spec: ExecSpec, cancel: &CancelToken) -> io::Result<ExecResult> {
+pub(crate) fn run_capture(
+    spec: ExecSpec,
+    cancel: &CancelToken,
+    tap: Option<OutputTap>,
+) -> io::Result<ExecResult> {
     let cap = crate::exec::capture_hard_cap();
     let spill = spec.spill.clone();
     let spill_cap = crate::exec::capture_spill_cap();
     let mut child = spawn_capture(spec, cancel)?;
     let out = mem::replace(&mut child.stdout, Box::new(io::empty()));
     let err = mem::replace(&mut child.stderr, Box::new(io::empty()));
+    let (out, err) = match tap {
+        Some(tap) => (tapped(out, tap.clone()), tapped(err, tap)),
+        None => (out, err),
+    };
     let t_out = match thread::Builder::new()
         .name("shoal-capture-stdout".into())
         .spawn(move || drain_stdout(out, cap, spill, spill_cap))
@@ -327,6 +337,61 @@ pub(crate) fn run_capture(spec: ExecSpec, cancel: &CancelToken) -> io::Result<Ex
     res.truncated = out.truncated || err_trunc;
     res.stdout_spill = out.spill;
     Ok(res)
+}
+
+/// Reports one child stream to the tap. Stdout and stderr share the observer, so
+/// each holds back its own unfinished UTF-8 character rather than letting the
+/// other stream's bytes land in the middle of it.
+struct TapReader {
+    inner: Box<dyn Read + Send>,
+    tap: OutputTap,
+    pending: Vec<u8>,
+}
+
+impl Read for TapReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = match self.inner.read(buf) {
+            Ok(n) => n,
+            Err(error) => {
+                // No continuation is coming: report what was held back.
+                if error.kind() != io::ErrorKind::Interrupted && !self.pending.is_empty() {
+                    (self.tap)(&self.pending);
+                    self.pending.clear();
+                }
+                return Err(error);
+            }
+        };
+        self.pending.extend_from_slice(&buf[..n]);
+        let held = if n == 0 {
+            0
+        } else {
+            incomplete_utf8_tail(&self.pending)
+        };
+        let ready = self.pending.len() - held;
+        if ready > 0 {
+            (self.tap)(&self.pending[..ready]);
+            self.pending.drain(..ready);
+        }
+        Ok(n)
+    }
+}
+
+fn tapped(inner: Box<dyn Read + Send>, tap: OutputTap) -> Box<dyn Read + Send> {
+    Box::new(TapReader {
+        inner,
+        tap,
+        pending: Vec::new(),
+    })
+}
+
+/// Length of an unfinished multi-byte character at the end of `bytes`.
+pub(crate) fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
+    (1..=bytes.len().min(3))
+        .find(|&n| {
+            std::str::from_utf8(&bytes[bytes.len() - n..])
+                .is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
+        })
+        .unwrap_or(0)
 }
 
 /// Read `r` to EOF, buffering at most `cap` bytes. Reading continues past the

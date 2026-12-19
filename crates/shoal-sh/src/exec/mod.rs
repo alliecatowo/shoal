@@ -56,6 +56,7 @@ use std::time::Duration;
 
 pub use bounded::{BoundedCommandOutput, run_bounded_command};
 pub use cancel::{CancelToken, ProcessControlSnapshot};
+pub(crate) use capture::incomplete_utf8_tail;
 pub use capture::{StreamingChild, spawn_capture};
 pub use capture_budget::{
     DEFAULT_CAPTURE_AGGREGATE_MEMORY_CAP, DEFAULT_CAPTURE_AGGREGATE_SPILL_CAP,
@@ -556,8 +557,22 @@ pub fn continue_group(pgid: i32) {
 /// ([`io::ErrorKind::NotFound`]), when spawning fails (`E2BIG` surfaces here
 /// with its OS error code), or when PTY/pipe plumbing fails.
 pub fn run(spec: ExecSpec, cancel: &CancelToken) -> io::Result<ExecResult> {
+    run_tapped(spec, cancel, None)
+}
+
+/// Observer for a capture-mode child's raw output, called from the drain
+/// threads as bytes arrive (stdout and stderr interleaved). It must not block.
+pub type OutputTap = Arc<dyn Fn(&[u8]) + Send + Sync>;
+
+/// [`run`] with an optional live view of capture-mode output. PTY-tee output is
+/// already live on the terminal and is not tapped.
+pub fn run_tapped(
+    spec: ExecSpec,
+    cancel: &CancelToken,
+    tap: Option<OutputTap>,
+) -> io::Result<ExecResult> {
     match spec.mode {
-        ExecMode::Capture => capture::run_capture(spec, cancel),
+        ExecMode::Capture => capture::run_capture(spec, cancel, tap),
         ExecMode::PtyTee => pty::run_pty(spec, cancel),
     }
 }

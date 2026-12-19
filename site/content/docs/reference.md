@@ -300,7 +300,7 @@ session.attach  session.cwd  session.env  session.reef
 parse           complete     explain
 exec            value.get    blob.get
 journal.query
-task.list       task.get     task.await
+task.list       task.get     task.output    task.await
 task.cancel     task.suspend task.resume
 plan.get        plan.list    plan.apply
 cap.request

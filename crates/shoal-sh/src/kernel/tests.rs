@@ -3,6 +3,7 @@ use super::*;
 mod accept;
 mod default_policy;
 mod pty_leash;
+mod session_cwd;
 mod task_control;
 mod token_admin;
 mod transport;
@@ -463,6 +464,7 @@ fn session_registry_evicts_idle_lru_but_never_active_leases() {
         cancel_requested: AtomicBool::new(false),
         deadline_ms: None,
         deadline_exceeded: AtomicBool::new(false),
+        output: Default::default(),
     }));
     drop(first);
     std::thread::sleep(std::time::Duration::from_millis(1));
@@ -541,6 +543,7 @@ fn task_refs_are_hidden_from_another_principal_with_the_same_session_name() {
         cancel_requested: AtomicBool::new(false),
         deadline_ms: None,
         deadline_exceeded: AtomicBool::new(false),
+        output: Default::default(),
     }));
     let mut attached = Some(Attachment {
         session: beta,
@@ -548,6 +551,7 @@ fn task_refs_are_hidden_from_another_principal_with_the_same_session_name() {
         can_approve: false,
         tty: false,
         cancel_epoch: None,
+        output_tap: None,
         bearer: None,
         security_epoch: ATTACH_SECURITY_EPOCH,
         connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -577,6 +581,7 @@ fn pty_refs_are_hidden_from_another_principal_with_the_same_session_name() {
         can_approve: false,
         tty: false,
         cancel_epoch: None,
+        output_tap: None,
         bearer: None,
         security_epoch: ATTACH_SECURITY_EPOCH,
         connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -587,6 +592,7 @@ fn pty_refs_are_hidden_from_another_principal_with_the_same_session_name() {
         can_approve: false,
         tty: false,
         cancel_epoch: None,
+        output_tap: None,
         bearer: None,
         security_epoch: ATTACH_SECURITY_EPOCH,
         connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -649,6 +655,7 @@ fn poisoned_task_record_is_rebuilt_as_terminal_failure() {
         cancel_requested: AtomicBool::new(false),
         deadline_ms: None,
         deadline_exceeded: AtomicBool::new(false),
+        output: Default::default(),
     });
     let poisoner = task.clone();
     let thread = std::thread::spawn(move || {
@@ -705,6 +712,7 @@ fn terminal_tasks_release_sessions_and_stale_records_are_reaped() {
         cancel_requested: AtomicBool::new(false),
         deadline_ms: None,
         deadline_exceeded: AtomicBool::new(false),
+        output: Default::default(),
     });
     assert_eq!(Arc::strong_count(&session), baseline + 1);
     task.release_session_lease();
@@ -852,6 +860,7 @@ fn concurrent_pty_close_has_exactly_one_teardown_owner() {
         can_approve: true,
         tty: false,
         cancel_epoch: None,
+        output_tap: None,
         bearer: None,
         security_epoch: ATTACH_SECURITY_EPOCH,
         connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -908,6 +917,7 @@ fn poisoned_pty_session_quarantines_only_that_entry_and_releases_quota() {
         can_approve: false,
         tty: false,
         cancel_epoch: None,
+        output_tap: None,
         bearer: None,
         security_epoch: ATTACH_SECURITY_EPOCH,
         connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -997,6 +1007,7 @@ fn poisoned_pty_lifecycle_fails_typed_and_releases_on_entry_drop() {
         can_approve: false,
         tty: false,
         cancel_epoch: None,
+        output_tap: None,
         bearer: None,
         security_epoch: ATTACH_SECURITY_EPOCH,
         connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -1052,6 +1063,7 @@ fn self_exited_pty_releases_active_and_session_leases_without_a_request() {
         can_approve: false,
         tty: false,
         cancel_epoch: None,
+        output_tap: None,
         bearer: None,
         security_epoch: ATTACH_SECURITY_EPOCH,
         connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -2313,6 +2325,7 @@ fn stale_attachment_security_epoch_fails_closed_and_detaches() {
         can_approve: false,
         tty: false,
         cancel_epoch: None,
+        output_tap: None,
         bearer: None,
         security_epoch: ATTACH_SECURITY_EPOCH.saturating_sub(1),
         connection_trust: ConnectionTrust::EmbeddedHuman,
@@ -5968,28 +5981,4 @@ fn headless_value_get_format_render_is_also_ansi_stripped() {
     drop(client);
     drop(reader);
     thread.join().unwrap();
-}
-
-#[test]
-fn session_cwd_requires_attachment_and_returns_the_wire_path() {
-    let kernel = Kernel::new();
-    let (mut client, mut reader, _worker) = spawn(&kernel);
-    let before = call(&mut client, &mut reader, 1, "session.cwd", json!({}));
-    assert_eq!(
-        before.error.expect("unattached is refused").code,
-        NOT_ATTACHED
-    );
-    let attached = call(
-        &mut client,
-        &mut reader,
-        2,
-        "session.attach",
-        json!({"local_auth":"local-human","client":{"kind":"test","tty":false}}),
-    )
-    .result
-    .expect("attach");
-    let cwd = call(&mut client, &mut reader, 3, "session.cwd", json!({}))
-        .result
-        .expect("attached cwd");
-    assert_eq!(cwd, json!({"cwd": attached["cwd"]}));
 }

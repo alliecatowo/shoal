@@ -505,6 +505,14 @@ pub struct TaskParams {
     pub task: Ref,
 }
 
+/// `task.output` reads live task output from a byte offset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskOutputParams {
+    pub task: Ref,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+}
+
 /// `task.await` has a bounded connection-worker wait. The task itself keeps
 /// running when the wait budget expires.
 #[derive(Debug, Clone, Serialize, Deserialize)]
