@@ -17,6 +17,8 @@ struct Ring {
     start: u64,
     /// When subscribers were last told, cleared by a read.
     notified: Option<Instant>,
+    /// The task has finished; late chunks are ignored so `eof` stays true.
+    closed: bool,
 }
 
 #[derive(Default)]
@@ -40,6 +42,9 @@ impl TaskOutput {
     /// event channel.
     pub(crate) fn push(&self, chunk: &[u8]) -> bool {
         let mut ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if ring.closed {
+            return false;
+        }
         ring.bytes.extend(chunk);
         let excess = ring.bytes.len().saturating_sub(TASK_OUTPUT_RETAINED);
         ring.bytes.drain(..excess);
@@ -51,6 +56,10 @@ impl TaskOutput {
             ring.notified = Some(Instant::now());
         }
         notify
+    }
+
+    pub(crate) fn close(&self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).closed = true;
     }
 
     /// Read from `offset` (clamped into the retained window). `finished` says

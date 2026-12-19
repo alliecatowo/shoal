@@ -151,9 +151,13 @@ impl Facade {
                     self.call_kernel("task.output", json!({"task": task, "offset": offset}))?;
                 return Ok(value_read_result(uri, page));
             }
+            // Page before record: the record is then never older than the page,
+            // so it cannot read "running" beside `eof:true`. An error here
+            // only matters when there is no captured result to serve.
+            let page = self.call_kernel("task.output", json!({ "task": task }));
             let mut record = self.call_kernel("task.get", json!({ "task": task }))?;
             let Some(result_ref) = record.get("result_ref").and_then(Value::as_str) else {
-                let page = self.call_kernel("task.output", json!({ "task": task }))?;
+                let page = page?;
                 if let Some(record) = record.as_object_mut() {
                     record.insert("output".into(), page);
                 }

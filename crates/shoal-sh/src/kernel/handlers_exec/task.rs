@@ -201,6 +201,7 @@ fn run_task_worker(
             data: None,
         }),
     });
+    task.output.close();
     let response_result_ref = response
         .result
         .as_ref()

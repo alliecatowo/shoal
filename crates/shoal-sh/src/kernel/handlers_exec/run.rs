@@ -43,7 +43,6 @@ impl Kernel {
             // command pre-cancelled.
             evaluator.reset_cancel();
         }
-        evaluator.set_output_tap(attachment.output_tap.clone());
         // site/content/internals/language-conformance-contract.md leash activation: bind the session's evaluator to this
         // principal's policy so any external spawn resolves and applies
         // an OS sandbox for `actor`. The default-permissive policy
@@ -193,7 +192,11 @@ impl Kernel {
         // `src` via `dispatch`, hitting this exact call again).
         evaluator.set_source(params.src.clone());
         evaluator.begin_journal_execution(Some(entry_id));
+        // Scoped to this evaluation: later uses of the session evaluator (a
+        // stream pull, the next request) must not write into this task.
+        evaluator.set_output_tap(attachment.output_tap.clone());
         let evaluation = eval_with_position(&mut evaluator, &ast, &params.position);
+        evaluator.set_output_tap(None);
         let evaluator_entry_id = evaluator.take_last_journal_entry();
         let value = match evaluation {
             Ok(value) => value,
