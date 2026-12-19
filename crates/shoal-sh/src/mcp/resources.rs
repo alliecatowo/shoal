@@ -131,20 +131,29 @@ impl Facade {
             return Ok(value_read_result(uri, value));
         }
         // `shoal://task/{id}/out`: the task's captured output — the read side of
-        // the subscription (site/content/internals/kernel-protocol.md). A kernel task captures the *whole* outcome at
-        // completion (tasks do not expose a live stream cursor), so this returns the full
-        // current output: resolve the task record's `result_ref` through
-        // `value.get` (reusing existing methods, honoring ?path/slice/format).
-        // A task with no captured value yet (still running, or failed before
-        // producing one) hands back its record so the reader sees state/error
-        // rather than a misleading empty payload.
+        // the subscription (site/content/internals/kernel-protocol.md). A finished task resolves the record's
+        // `result_ref` through `value.get` (honoring ?path/slice/format). A task
+        // with no captured value yet (still running, or failed before producing
+        // one) hands back its record, plus a page of live output from
+        // `task.output`; `?offset=` pages that live output directly.
         if parsed.root == "task" && parsed.segments.get(1).map(String::as_str) == Some("out") {
             let id = parsed
                 .segments
                 .first()
                 .ok_or("shoal://task/{id}/out needs an id")?;
-            let record = self.call_kernel("task.get", json!({ "task": format!("task:{id}") }))?;
+            let task = format!("task:{id}");
+            // `?offset=` pages the live output, running or finished.
+            if let Some(offset) = optional_number::<u64>(&parsed.query, "offset")? {
+                let page =
+                    self.call_kernel("task.output", json!({"task": task, "offset": offset}))?;
+                return Ok(value_read_result(uri, page));
+            }
+            let mut record = self.call_kernel("task.get", json!({ "task": task }))?;
             let Some(result_ref) = record.get("result_ref").and_then(Value::as_str) else {
+                let page = self.call_kernel("task.output", json!({ "task": task }))?;
+                if let Some(record) = record.as_object_mut() {
+                    record.insert("output".into(), page);
+                }
                 return Ok(value_read_result(uri, record));
             };
             let value = self.call_kernel(
@@ -315,7 +324,7 @@ pub(crate) fn resource_templates() -> Value {
         {"uriTemplate":"shoal://out/{n}{?path,slice,format}","name":"transcript-value","description":"A transcript value, drillable by field-path/slice","mimeType":"application/json"},
         {"uriTemplate":"shoal://val/{hash}{?offset,length}","name":"content-value","description":"An immutable content-addressed value, retrieved in bounded byte pages","mimeType":"application/json"},
         {"uriTemplate":"shoal://task/{id}","name":"task","description":"A background task record","mimeType":"application/json"},
-        {"uriTemplate":"shoal://task/{id}/out{?path,slice,format}","name":"task-output","description":"A task's captured output, drillable by field-path/slice","mimeType":"application/json"},
+        {"uriTemplate":"shoal://task/{id}/out{?path,slice,format,offset}","name":"task-output","description":"A task's captured output, drillable by field-path/slice","mimeType":"application/json"},
         {"uriTemplate":"shoal://plan/{ref}","name":"plan","description":"A derived plan: effects, reversibility, verdict","mimeType":"application/json"},
         {"uriTemplate":"shoal://session/{view}","name":"session-view","description":"A session state view: cwd | env | reef","mimeType":"application/json"},
         {"uriTemplate":"shoal://pty/{id}","name":"pty-screen","description":"An open interactive PTY session's rendered screen (same shape as pty.read)","mimeType":"application/json"},
@@ -402,7 +411,7 @@ impl ParsedUri {
             "plan" => (self.segments.len() == 1, &[]),
             "task" if self.segments.len() == 1 => (true, &[]),
             "task" if self.segments.len() == 2 && self.segments[1] == "out" => {
-                (true, &["path", "slice", "format", "elide"])
+                (true, &["path", "slice", "format", "elide", "offset"])
             }
             "task" => (false, &[]),
             "pty" => (self.segments.len() <= 1, &[]),

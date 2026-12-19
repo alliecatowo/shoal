@@ -47,6 +47,7 @@ impl Kernel {
         let kernel = self.clone();
         let mut task_attachment = attachment.clone();
         task_attachment.cancel_epoch = Some(cancel.clone());
+        task_attachment.output_tap = Some(self.task_output_tap(&task, task_id.to_string()));
         let task_attached = Some(task_attachment);
         let task_channel = format!("task.{task_id}");
         kernel.events.publish(
@@ -144,6 +145,28 @@ impl Kernel {
             "deadline_ms":deadline_ms,
             "deadline_clamped":deadline_clamped,
         }))
+    }
+
+    /// Feed a task's live output buffer, announcing on its event channel that
+    /// there is something new to read.
+    fn task_output_tap(
+        self: &Arc<Self>,
+        task: &Arc<TaskEntry>,
+        task_id: String,
+    ) -> crate::exec::OutputTap {
+        let kernel = self.clone();
+        let output = task.output.clone();
+        let owner = task.owner.clone();
+        let channel = format!("task.{task_id}");
+        Arc::new(move |chunk: &[u8]| {
+            if output.push(chunk) {
+                kernel.events.publish(
+                    &owner,
+                    &channel,
+                    json!({"$":"record","v":{"state":{"$":"str","v":"output"}}}),
+                );
+            }
+        })
     }
 
     pub(super) fn cleanup_failed_task_launch(&self, task_ref: &Ref, task: &Arc<TaskEntry>) {

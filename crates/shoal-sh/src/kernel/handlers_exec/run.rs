@@ -43,6 +43,7 @@ impl Kernel {
             // command pre-cancelled.
             evaluator.reset_cancel();
         }
+        evaluator.set_output_tap(attachment.output_tap.clone());
         // site/content/internals/language-conformance-contract.md leash activation: bind the session's evaluator to this
         // principal's policy so any external spawn resolves and applies
         // an OS sandbox for `actor`. The default-permissive policy

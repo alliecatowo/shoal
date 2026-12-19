@@ -302,7 +302,7 @@ shoal://task/9/out
 shoal://task/9/out?path=.status
 ```
 
-Task output is captured as a whole transcript value after completion; it is not incremental stdout streaming. The task event payload is a lifecycle hint. Always read the task record/output for authoritative state.
+While a command runs, `shoal://task/9/out?offset=0` pages its output; the whole transcript value arrives at completion. The task event payload is a lifecycle hint. Always read the task record/output for authoritative state.
 
 ### Cancel carefully
 

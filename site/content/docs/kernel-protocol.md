@@ -190,6 +190,7 @@ unattached caller before approval or storage access.
 | `journal.query` | yes | Query the attached principal/session's durable journal view. |
 | `task.list` | yes | List session tasks. |
 | `task.get` | yes | Snapshot a task. |
+| `task.output` | yes | Page live command output from a byte offset. |
 | `task.await` | yes | Bounded wait for terminal state; task continues on timeout. |
 | `task.cancel` | yes | Request cancellation. |
 | `task.suspend` | yes | Stops active process groups; evaluator-only work is unavailable. |
@@ -437,6 +438,7 @@ All task selectors use `{ "task": "task:7" }`.
 | --- | --- |
 | `task.list {}` | Returns records whose exact principal/session owner matches the attachment. |
 | `task.get` | Nonblocking record and current-control snapshot. |
+| `task.output` | `{task,offset?}` returns `{task,state,offset,next_offset,text,eof}`. |
 | `task.await` | Waits up to `timeout_ms`; returns a current record with timeout metadata. |
 | `task.cancel` | Continues stopped groups, sets cancellation, and returns `{task, cancel_requested:true}`. |
 | `task.suspend` | Sends `SIGSTOP` to every process group active under the task epoch. |
@@ -468,6 +470,13 @@ finish after the record is read, so handle `TASK_CONTROL_UNAVAILABLE` even after
 
 Task access checks the exact `(principal, session name)` owner. Another principal using the same
 visible name has a different evaluator, task namespace, and quota account.
+
+`task.output` reads the merged stdout and stderr of external commands as a task runs. A page holds at
+most 8 KiB and each task retains its last 64 KiB; a returned `offset` greater than the requested one
+marks dropped bytes. Offsets are octets, `text` is UTF-8 (invalid bytes are replaced), and `eof`
+means the task has finished and nothing remains. The task's event channel announces `output` once,
+then again only after a read. Builtin output and PTY-mode commands are not included; the finished
+result remains authoritative.
 
 `task.await {task,timeout_ms?}` waits 30 seconds by default and clamps any requested wait to 60
 seconds. Explicit zero is a nonblocking snapshot. The additive `timed_out`, `wait_ms`, and

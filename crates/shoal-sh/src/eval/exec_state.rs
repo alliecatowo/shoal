@@ -21,6 +21,8 @@ pub(crate) struct ControlState {
     /// evaluation returns a candidate value but does not publish it here.
     pub(crate) it: Value,
     pub(crate) cancel: CancelToken,
+    /// Live observer of external-command output for the current execution.
+    pub(crate) output_tap: Option<crate::exec::OutputTap>,
     pub(crate) call_depth: usize,
     pub(crate) in_fn_body: usize,
     pub(crate) current_entry: Option<i64>,
@@ -194,6 +196,7 @@ impl ExecState {
             control: ControlState {
                 it: Value::Null,
                 cancel: CancelToken::new(),
+                output_tap: None,
                 call_depth: 0,
                 in_fn_body: 0,
                 current_entry: None,

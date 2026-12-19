@@ -120,7 +120,7 @@ Dynamic resource listing adds live/recent tasks, stored plans, and open PTYs. Te
 shoal://out/{n}{?path,slice,format}
 shoal://val/{hash}
 shoal://task/{id}
-shoal://task/{id}/out{?path,slice,format}
+shoal://task/{id}/out{?path,slice,format,offset}
 shoal://plan/{ref}
 shoal://session/{view}
 shoal://pty/{id}
@@ -166,8 +166,9 @@ accDescr: Shows the components and relationships described in Subscriptions.
   M-->>A: resource contents
 ```
 
-The push notification says a resource changed; the agent then reads the resource. Task output is not
-incrementally streamed: once the kernel task has a result ref, `/out` resolves the captured outcome.
+The push notification says a resource changed; the agent then reads the resource. Capture-mode command
+output is readable while a task runs (`task.output`, `/out?offset=`); once the kernel task has a result
+ref, `/out` resolves the captured outcome.
 
 PTY resources are **not** subscribable. `shoal_pty_read` must be polled, and its `changed` bit tells
 the caller whether the rendered screen changed since its last read. MCP `resources/unsubscribe`

@@ -17,7 +17,9 @@ use crate::exec::capture_budget::{MemoryLease, SpillLease};
 use crate::exec::status::decode_wait_status;
 use crate::exec::watcher::spawn_cancel_watcher;
 use crate::exec::which::resolve_program;
-use crate::exec::{CaptureSpill, ExecMode, ExecResult, ExecSpec, SpillConfig, StdinSpec};
+use crate::exec::{
+    CaptureSpill, ExecMode, ExecResult, ExecSpec, OutputTap, SpillConfig, StdinSpec,
+};
 
 /// A capture-mode child spawned for streaming consumption (background tasks,
 /// `tail -f`, …). The caller drains [`StreamingChild::stdout`] /
@@ -281,13 +283,21 @@ pub fn spawn_capture(mut spec: ExecSpec, cancel: &CancelToken) -> io::Result<Str
 /// promise) and returned as [`ExecResult::stdout_spill`]; the resident stdout is
 /// then a bounded preview. With no spill requested, stdout behaves exactly as it
 /// did before (bounded + `truncated`).
-pub(crate) fn run_capture(spec: ExecSpec, cancel: &CancelToken) -> io::Result<ExecResult> {
+pub(crate) fn run_capture(
+    spec: ExecSpec,
+    cancel: &CancelToken,
+    tap: Option<OutputTap>,
+) -> io::Result<ExecResult> {
     let cap = crate::exec::capture_hard_cap();
     let spill = spec.spill.clone();
     let spill_cap = crate::exec::capture_spill_cap();
     let mut child = spawn_capture(spec, cancel)?;
     let out = mem::replace(&mut child.stdout, Box::new(io::empty()));
     let err = mem::replace(&mut child.stderr, Box::new(io::empty()));
+    let (out, err) = match tap {
+        Some(tap) => (tapped(out, tap.clone()), tapped(err, tap)),
+        None => (out, err),
+    };
     let t_out = match thread::Builder::new()
         .name("shoal-capture-stdout".into())
         .spawn(move || drain_stdout(out, cap, spill, spill_cap))
@@ -327,6 +337,25 @@ pub(crate) fn run_capture(spec: ExecSpec, cancel: &CancelToken) -> io::Result<Ex
     res.truncated = out.truncated || err_trunc;
     res.stdout_spill = out.spill;
     Ok(res)
+}
+
+struct TapReader {
+    inner: Box<dyn Read + Send>,
+    tap: OutputTap,
+}
+
+impl Read for TapReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            (self.tap)(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+fn tapped(inner: Box<dyn Read + Send>, tap: OutputTap) -> Box<dyn Read + Send> {
+    Box::new(TapReader { inner, tap })
 }
 
 /// Read `r` to EOF, buffering at most `cap` bytes. Reading continues past the

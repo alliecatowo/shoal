@@ -368,6 +368,7 @@ is `running`, `suspended`, `cancelling`, `cancelled`, `failed`, and `completed`.
 |---|---|---|
 | `task.list` | `{}` | all task records whose `task.session.id` equals attached session ID |
 | `task.get` | `{task}` | nonblocking snapshot |
+| `task.output` | `{task,offset?}` | live capture-mode output; 64 KiB ring, 8 KiB page; read-rearmed `output` event |
 | `task.await` | `{task,timeout_ms?}` | waits across suspension; default 30s, hard maximum 60s, zero nonblocking; timeout leaves task running |
 | `task.cancel` | `{task}` | marks cancelling, resumes stopped groups, fires cancel token |
 | `task.suspend` | `{task}` | `SIGSTOP` every active process group; unavailable for evaluator-only work |

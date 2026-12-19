@@ -737,6 +737,12 @@ impl Evaluator {
         self.exec.control.cancel = cancel;
     }
 
+    /// Set (or clear) the observer of external-command output for the next
+    /// execution. Like the cancellation epoch, the host owns it per request.
+    pub fn set_output_tap(&mut self, tap: Option<crate::exec::OutputTap>) {
+        self.exec.control.output_tap = tap;
+    }
+
     /// Install a fresh cancellation epoch before reading the next command.
     pub fn reset_cancel(&mut self) {
         self.exec.control.cancel = CancelToken::new();
