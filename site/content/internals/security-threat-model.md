@@ -255,9 +255,9 @@ accDescr: Individual effect grants roll up into a plan verdict; denied effects s
 Filesystem paths are resolved the way the OS walks them before glob matching: each symlink is
 followed before a later `..` applies, a dangling link resolves to its target, and a symlink loop
 matches no grant. Pattern compilation failure denies. Because a plan is derived before it runs, `ln`
-declares read and write of the link target as well as the new link. The check is still a
-planning-time check: a link created by an opaque child, or swapped concurrently, is not re-evaluated
-by in-process builtins.
+declares read and write of the link target as well as the new link. Planning judges the tree as it
+stood before the program ran; see [execution-time checks](#execution-time-checks) for what is
+re-checked while a builtin runs.
 
 Name grants require every requested name to equal a grant or `*`. Spawn grants match exact hash,
 full argv0, or argv0 basename. Network grants match host/port according to `host_grant`, including
@@ -465,6 +465,26 @@ future evaluator fields: its destructuring forces every field already captured i
 be applied, but contributors must still decide whether each newly added `Evaluator` field belongs in
 that separate snapshot. The owned journal handle is deliberately not inherited; the parent journals
 the outer concurrent/script invocation, while session/principal attribution is copied.
+
+## Execution-time checks
+
+Under a principal whose `fs.read` grants do not include `/**`, `ls`, `cat`, `head` and `stat` use a
+guarded `Fs` port in place of the real-filesystem adapter (an injected adapter mediates its own
+accesses). Each access resolves the path physically, matches `fs.read` against that resolved
+path, then opens it one component at a time with `O_NOFOLLOW`. A link created or swapped after
+planning is therefore judged by its target, and one swapped between the check and the open makes the
+open fail. Refusals carry the `leash_denied` error code. Listing a readable directory also permits
+reading its entries' own metadata.
+
+Not covered:
+
+- `mkdir`, `touch`, `ln`, `cp`, `mv` and `rm`; redirects; path methods such as `.read`/`.write`;
+  stream sources; module and script loading; and glob expansion, which lists names before any
+  builtin runs. These still rely on the planning-time check.
+- Hard links: a granted name for an outside file is indistinguishable from the file itself.
+- A grant's own concrete root replaced by a symlink, since grants are resolved when matched.
+- A directory moved elsewhere after it was opened.
+- Hosts that install no policy, and surfaces that run without planning, have no planning-time layer.
 
 ## In-process effects are not OS-sandboxed
 
