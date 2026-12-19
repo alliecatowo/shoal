@@ -280,6 +280,21 @@ fn mkdir_parents_creates_nothing_outside_the_grant() {
     assert!(t.root.join("work/a/b/c/d").is_dir());
 }
 
+/// A grant can skip a level, so the whole chain is judged before the first
+/// directory is made.
+#[test]
+fn mkdir_parents_creates_nothing_when_a_middle_level_is_ungranted() {
+    let t = tree();
+    let work = t.root.join("work");
+    let policy = format!(
+        "[principal.agent.fs]\nwrite=['{0}/a', '{0}/a/b/c']\n",
+        work.display()
+    );
+    let error = run_with(&policy, &work, "mkdir -p a/b/c").unwrap_err();
+    assert_eq!(error.code, "leash_denied", "{error:?}");
+    assert!(!work.join("a").exists());
+}
+
 #[test]
 fn canonicalize_does_not_reveal_an_ungranted_link_target() {
     let t = tree();

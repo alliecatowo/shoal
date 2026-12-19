@@ -303,35 +303,16 @@ impl Fs for GuardedFs<'_> {
     /// ancestor that would be created on the way to it.
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         let resolved = self.follow(FsAccess::Write, path)?;
-        let mut ancestors: Vec<&Path> = resolved.ancestors().collect();
-        ancestors.reverse();
-        let mut creating = false;
-        for (depth, directory) in ancestors.iter().enumerate() {
-            let entry = at::Entry::pin(directory)?;
-            if !creating {
-                match entry.identity() {
-                    Ok(_) => continue,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
-                // Everything from here down is missing: refuse before
-                // creating any of it.
-                if let Some(ungranted) = ancestors[depth..]
-                    .iter()
-                    .find(|d| !self.allows(FsAccess::Write, d))
-                {
-                    return Err(self.denied(FsAccess::Write, ungranted));
-                }
-                creating = true;
-            }
-            if let Err(error) = entry.mkdir()
-                && error.kind() != io::ErrorKind::AlreadyExists
+        at::create_dir_all(&resolved, |first_missing| {
+            match resolved
+                .ancestors()
+                .take_while(|dir| dir.starts_with(first_missing))
+                .find(|dir| !self.allows(FsAccess::Write, dir))
             {
-                return Err(error);
+                Some(ungranted) => Err(self.denied(FsAccess::Write, ungranted)),
+                None => Ok(()),
             }
-        }
-        let made = at::Entry::pin(&resolved)?;
-        made.open(libc::O_RDONLY | libc::O_DIRECTORY).map(drop)
+        })
     }
     fn create_private_dir_all(&self, path: &Path) -> io::Result<()> {
         match self.purpose {

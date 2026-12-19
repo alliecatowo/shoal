@@ -9,7 +9,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const SEARCH: libc::c_int = libc::O_PATH;
@@ -42,6 +42,53 @@ fn openat(dir: libc::c_int, name: &OsStr, flags: libc::c_int) -> io::Result<Owne
         // SAFETY: `openat` just returned this descriptor and nothing else owns it.
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
+}
+
+/// Descend the resolved `path` once, holding each directory while opening or
+/// creating the next, so none can be swapped in between. `may_create` is asked
+/// at the first missing directory, before anything has been created.
+pub(super) fn create_dir_all(
+    path: &Path,
+    may_create: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let flags = SEARCH | libc::O_DIRECTORY;
+    let mut dir = openat(libc::AT_FDCWD, OsStr::new("/"), flags)?;
+    let mut reached = PathBuf::from("/");
+    let mut may_create = Some(may_create);
+    for component in path.components() {
+        let name = match component {
+            Component::RootDir => continue,
+            Component::Normal(name) => name,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected a resolved absolute path",
+                ));
+            }
+        };
+        reached.push(name);
+        dir = match openat(dir.as_raw_fd(), name, flags) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(check) = may_create.take() {
+                    check(&reached)?;
+                }
+                match mkdirat(dir.as_raw_fd(), name) {
+                    Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                        return Err(error);
+                    }
+                    _ => openat(dir.as_raw_fd(), name, flags)?,
+                }
+            }
+            opened => opened?,
+        };
+    }
+    Ok(())
+}
+
+fn mkdirat(dir: libc::c_int, name: &OsStr) -> io::Result<()> {
+    let name = cstring(name)?;
+    // SAFETY: `name` is NUL-terminated.
+    check(unsafe { libc::mkdirat(dir, name.as_ptr(), 0o777) })
 }
 
 /// The directory holding an entry, pinned by descriptor, plus the entry name.
@@ -84,9 +131,7 @@ impl Entry {
     }
 
     pub(super) fn mkdir(&self) -> io::Result<()> {
-        let name = cstring(&self.name)?;
-        // SAFETY: `name` is NUL-terminated.
-        check(unsafe { libc::mkdirat(self.dir.as_raw_fd(), name.as_ptr(), 0o777) })
+        mkdirat(self.dir.as_raw_fd(), &self.name)
     }
 
     /// Hard-link `self` (never following it) as `link`.
