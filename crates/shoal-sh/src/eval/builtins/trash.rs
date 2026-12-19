@@ -360,6 +360,12 @@ fn removal_identity_error(path: &Path, detail: impl std::fmt::Display) -> ErrorV
     )
 }
 
+/// The central trash root and the name of the per-directory ones.
+#[cfg(unix)]
+pub(super) fn trash_locations() -> (PathBuf, String) {
+    (primary_trash_root(), adjacent_trash_name())
+}
+
 fn primary_trash_root() -> PathBuf {
     crate::paths::ShoalPaths::discover()
         .runtime_dir()

@@ -288,6 +288,20 @@ impl Policy {
                 .is_some_and(|p| grants_include_root(&p.fs_read))
     }
 
+    /// Whether `resolved` is the concrete root of one of `principal`'s grants
+    /// or a directory above it. Naming such a directory reveals nothing the
+    /// policy does not already say.
+    pub(crate) fn leads_to_grant(&self, principal: &str, resolved: &Path) -> bool {
+        !self.fail_closed
+            && self.principal(principal).is_some_and(|p| {
+                [&p.fs_read, &p.fs_write, &p.fs_delete]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|grant| grant_root(grant))
+                    .any(|root| resolve_existing_prefix(&root).starts_with(resolved))
+            })
+    }
+
     /// Match an already physically resolved path against a grant dimension,
     /// without consulting the filesystem about `path` again: the caller opens
     /// exactly this path refusing symlinks, so judging anything else (a fresh

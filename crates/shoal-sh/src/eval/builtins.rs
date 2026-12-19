@@ -83,7 +83,10 @@ pub(super) fn run(ev: &mut Evaluator, call: &CmdCall) -> VResult<Value> {
             };
             !unrestricted && fs.is_real_filesystem()
         })
-        .map(|((policy, principal), purpose)| GuardedFs::new(policy, principal, purpose));
+        .map(|((policy, principal), purpose)| {
+            let (central, adjacent) = trash::trash_locations();
+            GuardedFs::new(policy, principal, purpose).with_trash(central, adjacent)
+        });
     // `rm` is all-or-nothing: refuse before the first entry is moved.
     #[cfg(unix)]
     if let Some(guard) = &guard

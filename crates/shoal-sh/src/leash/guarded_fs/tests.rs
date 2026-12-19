@@ -258,3 +258,121 @@ fn writing_to_a_readerless_fifo_is_refused_instead_of_blocking() {
     assert!(run(&t, "cp ok fifo").is_err());
     assert!(run(&t, "touch fifo").is_err());
 }
+
+fn run_with(policy: &str, cwd: &Path, src: &str) -> crate::value::VResult<crate::value::Value> {
+    let mut evaluator = Evaluator::new(cwd.to_owned());
+    evaluator.set_leash_policy(Policy::from_toml(policy).unwrap(), "agent");
+    evaluator.eval_program(&crate::syntax::parse(src).unwrap())
+}
+
+#[test]
+fn mkdir_parents_creates_nothing_outside_the_grant() {
+    let t = tree();
+    let policy = format!(
+        "[principal.agent.fs]\nwrite=['{0}/a/b/**']\n",
+        t.root.join("work").display()
+    );
+    let error = run_with(&policy, &t.root.join("work"), "mkdir -p a/b/c").unwrap_err();
+    assert_eq!(error.code, "leash_denied", "{error:?}");
+    assert!(!t.root.join("work/a").exists());
+    fs::create_dir_all(t.root.join("work/a/b")).unwrap();
+    run_with(&policy, &t.root.join("work"), "mkdir -p a/b/c/d").unwrap();
+    assert!(t.root.join("work/a/b/c/d").is_dir());
+}
+
+#[test]
+fn canonicalize_does_not_reveal_an_ungranted_link_target() {
+    let t = tree();
+    symlink(t.root.join("outside/secret"), t.root.join("work/file")).unwrap();
+    symlink(t.root.join("outside"), t.root.join("work/dir")).unwrap();
+    symlink(t.root.join("outside/missing"), t.root.join("work/dangling")).unwrap();
+    let policy = policy(&t);
+    let guard = GuardedFs::new(&policy, "agent", Purpose::Mutate);
+    for name in ["work/file", "work/dir/secret", "work/dangling", "work/dir"] {
+        let error = guard.canonicalize(&t.root.join(name)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{name}");
+        assert!(!error.to_string().contains("outside"), "{error}");
+    }
+    assert_eq!(
+        guard.canonicalize(&t.root.join("work/sub/../ok")).unwrap(),
+        t.root.join("work/ok")
+    );
+    assert_eq!(
+        guard
+            .canonicalize(&t.root.join("work/new"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+/// Copying to a new name canonicalizes the grant's own root, which a `/**`
+/// grant does not match.
+#[test]
+fn copy_to_a_new_name_works_with_only_a_subtree_grant() {
+    let t = tree();
+    let policy = format!(
+        "[principal.agent.fs]\nread=['{0}/**']\nwrite=['{0}/**']\n",
+        t.root.join("work").display()
+    );
+    run_with(&policy, &t.root.join("work"), "cp ok new").unwrap();
+    assert!(t.root.join("work/new").is_file());
+}
+
+#[test]
+fn rm_metadata_needs_a_grant_outside_its_own_trash() {
+    let t = tree();
+    let policy = policy(&t);
+    let guard = GuardedFs::new(&policy, "agent", Purpose::Remove)
+        .with_trash(t.root.join("trash"), ".shoal-trash-test");
+    let outside = t.root.join("outside");
+    for result in [
+        guard.symlink_metadata(&outside.join("secret")).map(drop),
+        guard.metadata(&outside.join("secret")).map(drop),
+        guard.read_dir_prefix(&outside, 8).map(drop),
+    ] {
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+    for trash in ["trash", "outside/.shoal-trash-test"] {
+        let session = t.root.join(trash).join("session");
+        fs::create_dir_all(&session).unwrap();
+        guard.symlink_metadata(&session).unwrap();
+        guard.read_dir_prefix(&t.root.join(trash), 8).unwrap();
+    }
+}
+
+/// Reached by `cp` under a umask that withholds owner read, or over a
+/// write-only destination where listing attributes needs no read access.
+#[test]
+fn set_permissions_needs_no_access_under_the_current_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let t = tree();
+    let policy = policy(&t);
+    let guard = GuardedFs::new(&policy, "agent", Purpose::Mutate);
+    let file = t.root.join("work/ok");
+    for before in [0o200, 0o000] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(before)).unwrap();
+        guard
+            .set_permissions(&file, fs::Permissions::from_mode(0o640))
+            .unwrap();
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640, "from {before:o}");
+    }
+}
+
+/// A link swapped in at the final component is not followed.
+#[test]
+fn chmod_does_not_follow_a_link() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let t = tree();
+    let secret = t.root.join("outside/secret");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&secret, t.root.join("work/file")).unwrap();
+    let entry = at::Entry::pin(&t.root.join("work/file")).unwrap();
+    // Linux refuses; macOS changes the link itself.
+    let _ = entry.chmod(&fs::Permissions::from_mode(0o777));
+    let mode = fs::metadata(&secret).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

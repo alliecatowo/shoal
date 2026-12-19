@@ -12,6 +12,7 @@ mod at;
 use crate::leash::{FsAccess, Policy, resolve_physical};
 use crate::value::fs_mutation::rename_at_if_unchanged;
 use crate::value::{Fs, FsEntryIdentity, ReadSeek, StdFs};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd as _;
@@ -40,7 +41,8 @@ pub(crate) enum Purpose {
     /// so any grant on the path will do.
     Mutate,
     /// `rm`: the grant is spent on moving or deleting the named entry. The
-    /// trash bookkeeping around it is shoal's own, outside any grant.
+    /// trash bookkeeping around it is shoal's own, outside any grant (see
+    /// [`GuardedFs::with_trash`]).
     Remove,
 }
 
@@ -48,6 +50,8 @@ pub(crate) struct GuardedFs<'a> {
     policy: &'a Policy,
     principal: &'a str,
     purpose: Purpose,
+    /// The central trash root and the name of the per-directory ones.
+    trash: Option<(PathBuf, OsString)>,
 }
 
 impl<'a> GuardedFs<'a> {
@@ -56,7 +60,27 @@ impl<'a> GuardedFs<'a> {
             policy,
             principal,
             purpose,
+            trash: None,
         }
+    }
+
+    /// Name shoal's trash locations, which `rm` may inspect without a grant.
+    pub(crate) fn with_trash(mut self, central: PathBuf, adjacent: impl Into<OsString>) -> Self {
+        self.trash = Some((central, adjacent.into()));
+        self
+    }
+
+    /// Whether `path` is trash bookkeeping: inside the central root, or a
+    /// per-directory trash or one of its sessions.
+    fn is_trash(&self, path: &Path) -> bool {
+        self.purpose == Purpose::Remove
+            && self.trash.as_ref().is_some_and(|(central, adjacent)| {
+                path.starts_with(central)
+                    || [Some(path), path.parent()]
+                        .into_iter()
+                        .flatten()
+                        .any(|p| p.file_name() == Some(adjacent))
+            })
     }
 
     fn denied(&self, access: FsAccess, path: &Path) -> io::Error {
@@ -173,7 +197,7 @@ impl Fs for GuardedFs<'_> {
         Ok(Box::new(blocking(file)?))
     }
     fn metadata(&self, path: &Path) -> io::Result<fs::Metadata> {
-        if self.purpose == Purpose::Remove {
+        if self.is_trash(path) {
             return StdFs.metadata(path);
         }
         let resolved = resolve_physical(path).ok_or_else(|| self.denied(FsAccess::Read, path))?;
@@ -185,7 +209,7 @@ impl Fs for GuardedFs<'_> {
     /// Metadata of the entry itself. Listing a readable directory reveals its
     /// children's metadata, so a grant on the parent suffices.
     fn symlink_metadata(&self, path: &Path) -> io::Result<fs::Metadata> {
-        if self.purpose == Purpose::Remove {
+        if self.is_trash(path) {
             return StdFs.symlink_metadata(path);
         }
         let entry = Self::entry_path(path).ok_or_else(|| self.denied(FsAccess::Read, path))?;
@@ -197,9 +221,18 @@ impl Fs for GuardedFs<'_> {
         }
         pinned_metadata(&entry)
     }
-    /// Name resolution only; the accesses that follow are checked themselves.
+    /// Where a link points is revealed only to a principal with a grant there.
+    /// A path no link redirected, or a directory on the way to a grant, tells
+    /// nothing new.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        StdFs.canonicalize(path)
+        let resolved = resolve_physical(path).ok_or_else(|| self.denied(FsAccess::Read, path))?;
+        if resolved != path
+            && !self.may_probe(&resolved)
+            && !self.policy.leads_to_grant(self.principal, &resolved)
+        {
+            return Err(self.denied(FsAccess::Read, path));
+        }
+        pinned_metadata(&resolved).map(|_| resolved)
     }
     fn has_extended_attributes(&self, path: &Path) -> io::Result<bool> {
         let entry = self.entry(&[FsAccess::Read], path)?;
@@ -236,7 +269,7 @@ impl Fs for GuardedFs<'_> {
     }
 
     fn read_dir_prefix(&self, path: &Path, max_entries: usize) -> io::Result<Vec<PathBuf>> {
-        if self.purpose == Purpose::Remove {
+        if self.is_trash(path) {
             return StdFs.read_dir_prefix(path, max_entries);
         }
         let mut entries = self.read_dir(path)?;
@@ -262,13 +295,29 @@ impl Fs for GuardedFs<'_> {
         let entry = self.entry(&[FsAccess::Write], path)?;
         at::Entry::pin(&entry)?.mkdir()
     }
-    /// The grant is required on the directory asked for; missing ancestors are
-    /// created on the way to it, as the plan allows.
+    /// `fs.write` is required on the directory asked for and on every missing
+    /// ancestor that would be created on the way to it.
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
         let resolved = self.follow(FsAccess::Write, path)?;
         let mut ancestors: Vec<&Path> = resolved.ancestors().collect();
         ancestors.reverse();
+        // Refuse before creating anything.
+        for directory in &ancestors {
+            if !self.allows(FsAccess::Write, directory)
+                && matches!(
+                    fs::symlink_metadata(directory),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound
+                )
+            {
+                return Err(self.denied(FsAccess::Write, directory));
+            }
+        }
         for directory in ancestors {
+            // An ungranted ancestor is never created; if it has vanished, the
+            // next pin fails.
+            if !self.allows(FsAccess::Write, directory) {
+                continue;
+            }
             let entry = at::Entry::pin(directory)?;
             // Creating an existing directory may fail for other reasons (`/`
             // on a read-only volume), so only a missing directory is an error.
@@ -295,9 +344,7 @@ impl Fs for GuardedFs<'_> {
     }
     fn set_permissions(&self, path: &Path, permissions: fs::Permissions) -> io::Result<()> {
         let resolved = self.follow(FsAccess::Write, path)?;
-        at::Entry::pin(&resolved)?
-            .open(libc::O_RDONLY | libc::O_NONBLOCK)?
-            .set_permissions(permissions)
+        at::Entry::pin(&resolved)?.chmod(&permissions)
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         let from = self.entry(&[FsAccess::Read, FsAccess::Delete], from)?;

@@ -3,11 +3,12 @@
 //! the tree changed after the grant check, and the open fails.
 
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Permissions};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, IntoRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Component, Path};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -121,6 +122,22 @@ impl Entry {
                 from.as_ptr(),
                 to.dir.as_raw_fd(),
                 dest.as_ptr(),
+            )
+        })
+    }
+
+    /// Set the entry's mode without opening it, so the current mode need not
+    /// allow that. A symlink swapped in is never followed.
+    #[allow(clippy::unnecessary_cast)]
+    pub(super) fn chmod(&self, permissions: &Permissions) -> io::Result<()> {
+        let name = cstring(&self.name)?;
+        // SAFETY: `name` is NUL-terminated and the fd is live.
+        check(unsafe {
+            libc::fchmodat(
+                self.dir.as_raw_fd(),
+                name.as_ptr(),
+                (permissions.mode() & 0o7777) as libc::mode_t,
+                libc::AT_SYMLINK_NOFOLLOW,
             )
         })
     }
