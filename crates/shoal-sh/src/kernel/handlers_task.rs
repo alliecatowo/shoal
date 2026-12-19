@@ -783,6 +783,7 @@ mod task_poison_tests {
             cancel_requested: AtomicBool::new(false),
             deadline_ms: None,
             deadline_exceeded: AtomicBool::new(false),
+            output: Default::default(),
         });
         kernel.tasks.insert_checked(task.clone()).unwrap();
         assert_eq!(Arc::strong_count(&session), baseline + 1);
