@@ -409,7 +409,7 @@ mod tests {
             ),
         );
         let mut core = wat::parse_str(wat).unwrap();
-        embed_component_metadata(&mut core, &resolve, world, StringEncoding::UTF8).unwrap();
+        embed_component_metadata(&mut core, &resolve, world, StringEncoding::UTF8, false).unwrap();
         ComponentEncoder::default()
             .module(&core)
             .unwrap()

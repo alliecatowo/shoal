@@ -36,7 +36,7 @@ fn valid_component(edit_core_wat: impl FnOnce(&mut String)) -> Vec<u8> {
         .replace("unreachable", "i32.const 0");
     edit_core_wat(&mut core_wat);
     let mut core = wat::parse_str(core_wat).unwrap();
-    embed_component_metadata(&mut core, &resolve, world, StringEncoding::UTF8).unwrap();
+    embed_component_metadata(&mut core, &resolve, world, StringEncoding::UTF8, false).unwrap();
     ComponentEncoder::default()
         .module(&core)
         .unwrap()
