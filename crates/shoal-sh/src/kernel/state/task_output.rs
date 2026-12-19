@@ -1,6 +1,7 @@
 //! Bounded live view of a running task's external-command output.
 
 use crate::exec::incomplete_utf8_tail;
+use crate::kernel::wire::strip_ansi;
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -112,7 +113,7 @@ impl TaskOutput {
 
     /// Read from `offset` (clamped into the retained window). `finished` says
     /// no more bytes can arrive, so a trailing partial character is emitted.
-    pub(crate) fn page(&self, offset: u64, finished: bool) -> OutputPage {
+    pub(crate) fn page(&self, offset: u64, finished: bool, strip: bool) -> OutputPage {
         let ring = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let end = ring.start + ring.bytes.len() as u64;
         let evicted = offset < ring.start;
@@ -137,14 +138,40 @@ impl TaskOutput {
         let more = offset + (page.len() as u64) < end;
         if more || !finished {
             page.truncate(page.len() - incomplete_utf8_tail(&page));
+            if strip {
+                page.truncate(page.len() - incomplete_escape_tail(&page));
+            }
         }
+        let text = String::from_utf8_lossy(&page);
         OutputPage {
             offset,
             next_offset: offset + page.len() as u64,
             end,
-            text: String::from_utf8_lossy(&page).into_owned(),
+            text: if strip {
+                strip_ansi(&text)
+            } else {
+                text.into_owned()
+            },
         }
     }
+}
+
+/// Length of an unfinished terminal escape sequence at the end of `bytes`, held
+/// back so the next page can strip it whole. Only a short tail is considered,
+/// so a page always makes progress.
+fn incomplete_escape_tail(bytes: &[u8]) -> usize {
+    let tail = &bytes[bytes.len().saturating_sub(64)..];
+    let Some(at) = tail.iter().rposition(|&b| b == 0x1b) else {
+        return 0;
+    };
+    let sequence = &tail[at..];
+    let done = match sequence.get(1) {
+        None => false,
+        Some(b'[') => sequence[2..].iter().any(|b| (0x40..=0x7e).contains(b)),
+        Some(b']') => sequence.contains(&0x07),
+        Some(_) => true,
+    };
+    if done { 0 } else { sequence.len() }
 }
 
 #[cfg(test)]
@@ -157,17 +184,17 @@ mod tests {
         let e = "é".as_bytes();
         out.push(b"a");
         out.push(&e[..1]);
-        let first = out.page(0, false);
+        let first = out.page(0, false, false);
         assert_eq!((first.text.as_str(), first.next_offset), ("a", 1));
         out.push(&e[1..]);
-        assert_eq!(out.page(first.next_offset, false).text, "é");
+        assert_eq!(out.page(first.next_offset, false, false).text, "é");
     }
 
     #[test]
     fn retention_is_bounded_and_the_gap_is_visible_in_offset() {
         let out = TaskOutput::default();
         out.push(&vec![b'x'; TASK_OUTPUT_RETAINED + 10]);
-        let page = out.page(0, true);
+        let page = out.page(0, true, false);
         assert_eq!(page.offset, 10);
         assert_eq!(page.text.len(), TASK_OUTPUT_PAGE);
         assert_eq!(page.end, (TASK_OUTPUT_RETAINED + 10) as u64);
@@ -178,7 +205,7 @@ mod tests {
         let out = TaskOutput::default();
         out.push("é".as_bytes());
         out.push(&vec![b'x'; TASK_OUTPUT_RETAINED - 1]);
-        let page = out.page(0, true);
+        let page = out.page(0, true, false);
         assert_eq!(page.offset, 2);
         assert!(page.text.starts_with('x'));
     }
@@ -189,7 +216,7 @@ mod tests {
         let t = Instant::now();
         let sent = (0..600)
             .filter(|&second| {
-                out.page(0, false);
+                out.page(0, false, false);
                 out.push_at(b"x", t + Duration::from_secs(second)) == Announce::Now
             })
             .count();
@@ -207,5 +234,15 @@ mod tests {
         assert_eq!(out.push_at(b"c", t + half), Announce::Nothing);
         assert_eq!(out.flush_at(t + FIRST_NOTIFY_GAP), Announce::Now);
         assert_eq!(out.flush_at(t + FIRST_NOTIFY_GAP), Announce::Nothing);
+    }
+
+    #[test]
+    fn stripping_never_splits_an_escape_sequence_between_pages() {
+        let out = TaskOutput::default();
+        out.push(b"a\x1b[3");
+        let first = out.page(0, false, true);
+        assert_eq!((first.text.as_str(), first.next_offset), ("a", 1));
+        out.push(b"2mb\x1b[0m");
+        assert_eq!(out.page(first.next_offset, false, true).text, "b");
     }
 }

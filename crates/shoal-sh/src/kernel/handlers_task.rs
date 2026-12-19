@@ -160,7 +160,10 @@ impl Kernel {
             let inner = task.lock_inner()?;
             (inner.state, inner.finished_ns.is_some())
         };
-        let page = task.output.page(p.offset.unwrap_or(0), finished);
+        // Headless clients get the same escape stripping as rendered values.
+        let page = task
+            .output
+            .page(p.offset.unwrap_or(0), finished, !attachment.tty);
         encode(json!({
             "task": p.task,
             "state": state,
