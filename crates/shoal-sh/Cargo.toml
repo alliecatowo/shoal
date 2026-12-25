@@ -286,5 +286,5 @@ pretty_assertions = "1.4.1"
 proptest = "1.7"
 wasmprinter = "0.263"
 wat = "1"
-wit-component = { version = "0.263", features = ["dummy-module"] }
+wit-component = { version = "0.264", features = ["dummy-module"] }
 wit-parser = "0.263"
